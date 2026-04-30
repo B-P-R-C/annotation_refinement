@@ -2,11 +2,11 @@
 
 This repository contains a Snakemake workflow for comparing macaque sample regions against a reference genome region.
 
-The pipeline expects sample FASTA files, sample BED files, reference FASTA files, and reference BED files. It compares each sample to the selected reference, runs BLAST summaries, resolves discrepancies, and writes final BED files.
+The pipeline expects sample FASTA files, sample BED files, reference FASTA files, and reference BED files. It compares each sample to the selected reference, runs BLAST summaries, and resolves discrepancies.
 
 ---
 
-## Input files
+## Input Files
 
 The workflow uses three input directories:
 
@@ -20,7 +20,7 @@ You can change these paths at the top of the Snakefile.
 
 ---
 
-## Important naming rule
+## Important Naming Rule
 
 The pipeline uses the filename to identify:
 
@@ -28,7 +28,7 @@ The pipeline uses the filename to identify:
 {sample}_{haplotype}_{region}
 ```
 
-Example
+Example:
 
 ```text
 Sample1_hap1_TRA.fasta
@@ -42,13 +42,13 @@ hap    = hap1
 region = TRA
 ```
 
-The matching BED file must therefore be:
+The matching BED file must be:
 
 ```text
 Sample1_hap1_TRA.bed
 ```
 
-## Reference files
+## Reference Files
 
 Reference files must be in:
 
@@ -56,7 +56,7 @@ Reference files must be in:
 REFERENCE_PATH
 ```
 
-The reference FASTA files must be named like this:
+The reference FASTA files must be named as follows:
 
 ```text
 {ref}_{region}.fasta
@@ -69,7 +69,7 @@ T2T-MMU8v1.0_TRA.fasta
 T2T-MMU8v1.0_TRB.fasta
 ```
 
-The reference BED files must be named like this:
+The reference BED files must be named as follows:
 
 ```text
 {ref}_{region}.bed
@@ -82,24 +82,19 @@ T2T-MMU8v1.0_TRA.bed
 T2T-MMU8v1.0_TRB.bed
 ```
 
-The Snakefile finds reference files using:
+The Snakefile finds reference files automatically.
 
+## Output Files
 
-
-## Output files
-
-
-The final BED files are written as:
+The final BED files are written to:
 
 ```text
 results/finals/{ref}_{region}/{sample}_{hap}_{region}_final.bed
 ```
 
+## Running the Workflow
 
-## Running the workflow
-
-
-Then run the full workflow:
+Run the full workflow with:
 
 ```bash
 snakemake -s annotation_refinement.smk --cores 8 --use-conda
