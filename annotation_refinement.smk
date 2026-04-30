@@ -3,9 +3,7 @@ from pathlib import Path
 
 REFERENCE_PATH = "/path/to/references/"
 SAMPLE_FASTA_PATH = "/path/to/sample/fasta/"
-SAMPLE_BED_PATH = "/path/to/sample//BED/"
-
-REF = "T2T-MMU8v1.0"
+SAMPLE_BED_PATH = "/path/to/sample/bed/"
 
 REFS, REF_REGIONS = glob_wildcards(REFERENCE_PATH + "{ref}_{region}.fasta")
 SAMPLES, HAPS, REGIONS = glob_wildcards(SAMPLE_FASTA_PATH + "{sample}_{hap}_{region}.fasta")
@@ -42,7 +40,7 @@ wildcard_constraints:
 rule all:
     input:
         expand(
-            "results/finals/{ref}_{region}/decision_summary.tsv",
+            "results/validate/{ref}_{region}/decision_summary.tsv",
             ref=REF,
             region=REGIONS,
         ),
@@ -109,9 +107,9 @@ rule solving_discripencies:
     input:
         summaries_for_blast
     output:
-        "results/finals/{ref}_{region}/decision_summary.tsv"
+        "results/validate/{ref}_{region}/decision_summary.tsv"
     params:
-    	"results/finals/{ref}_{region}/"
+    	"results/validate/{ref}_{region}/"
     shell:
         """
 		python scripts/group_anlysis13.py --no-replace-tag --fasta-output-dir {params} -o {output} {input} 

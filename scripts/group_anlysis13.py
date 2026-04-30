@@ -420,18 +420,6 @@ def determine_further_action(
     return "no_action"
 
 def target_coords_from_region_offset(row: pd.Series) -> str:
-    """
-    Build target_coords for add_to_sample rows.
-
-    target_id contains the extracted/flanking region coordinates, e.g.
-
-        SAMPLE|case|contig_TRA:261379-279289
-
-    target_start and target_end are BLAST-local coordinates inside that extracted region.
-
-    This function converts them back to coordinates relative to the original
-    sample contig by adding the left coordinate from target_id.
-    """
     target_id = str(row.get("target_id", "")).strip()
     target_start_s = str(row.get("target_start", "")).strip()
     target_end_s = str(row.get("target_end", "")).strip()
@@ -450,7 +438,7 @@ def target_coords_from_region_offset(row: pd.Series) -> str:
     except ValueError:
         return ""
 
-    corrected_start = region_left + target_start
+    corrected_start = region_left + target_start - 1
     corrected_end = region_left + target_end
 
     return f"{target_id}@{corrected_start}:{corrected_end}"

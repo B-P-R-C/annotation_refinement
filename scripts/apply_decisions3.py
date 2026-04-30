@@ -26,16 +26,6 @@ def infer_sample_from_bed_path(bed_path):
 
 
 def parse_target_gene_coord(value):
-    """
-    Parse target_gene_coord values like:
-
-        5003_hybridPN_denovo_hap1__OR10G3__DAD1__CM111665.2_RagTag__extracted__TRA:703753-704035
-
-    Returns:
-        (703753, 704035)
-
-    These are used directly to match BED start/end columns.
-    """
     value = str(value).strip()
     if not value:
         return None
@@ -50,16 +40,6 @@ def parse_target_gene_coord(value):
 
 
 def parse_target_coords(value):
-    """
-    Parse target_coords values like:
-
-        SAMPLE|95055_hap1_case0006|95055hap1_hybridPN_denovo_hap1__OR10G3__DAD1__CM111665.2_RagTag__extracted__TRA:554331-572377@558364:558377
-
-    Returns:
-        (558364, 558377)
-
-    These are the corrected original/sample contig coordinates used for adding rows.
-    """
     value = str(value).strip()
     if not value:
         return None
@@ -174,10 +154,24 @@ def main():
         if exists:
             print(f"Already in BED: {start}-{end}")
         else:
-            print(f"Missing in BED, add: {start}-{end}")
+            print ("____ trigger ____" * 4)
+            gene = row.get("gene", ".")
+            strand = row.get("target_strand", ".")
+            if gene == "":
+                gene = "."
+            if strand == "":
+                strand = "."
+
+            print(f"Missing in BED, add: gene={gene}, coord={start}-{end}, strand={strand}")
             new_row = [bed_df.iloc[0, 0], start, end]
             while len(new_row) < bed_df.shape[1]:
                 new_row.append(".")
+            # BED column 4 is usually the gene/name column
+            if bed_df.shape[1] >= 4:
+                new_row[3] = gene
+            # BED column 6 is usually the strand column
+            if bed_df.shape[1] >= 6:
+                new_row[5] = strand
             rows_to_add.append(new_row)
 
     if rows_to_add:
