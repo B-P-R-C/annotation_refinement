@@ -1,9 +1,9 @@
 import pandas as pd
 from pathlib import Path
 
-REFERENCE_PATH = "/data/Susan_project/macaque_analysis/references/"
-SAMPLE_FASTA_PATH = "/data/Susan_project/macaque_analysis/region/"
-SAMPLE_BED_PATH = "/data/Susan_project/macaque_analysis/BED/"
+REFERENCE_PATH = "/path/to/references/"
+SAMPLE_FASTA_PATH = "/path/to/sample/fasta/"
+SAMPLE_BED_PATH = "/path/to/sample//BED/"
 
 REF = "T2T-MMU8v1.0"
 
