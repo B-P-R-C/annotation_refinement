@@ -86,6 +86,36 @@ The Snakefile finds reference files automatically.
 
 ## Output Files
 
+The workflow generates a detailed analysis directory for each sample-reference comparison:
+
+'''
+Sample1_hap1_T2T-MMU8v1.0_TRA/
+├── bed_alignment.tsv
+├── cases_summary.tsv
+├── cases/
+│   ├── Sample1_hap1_case0001_ref_samp_original.bed
+│   ├── Sample1_hap1_case0001_regions.fa
+│   ├── Sample1_hap1_case0001_target_genes.fa
+│   ├── Sample1_hap1_case0002_ref_samp_original.bed
+│   ├── Sample1_hap1_case0002_regions.fa
+│   └── Sample1_hap1_case0002_target_genes.fa
+└── blast/
+    ├── Sample1_hap1_case0001.blast.tsv
+    ├── Sample1_hap1_case0002.blast.tsv
+    └── blast_summary.tsv
+'''
+
+File Descriptions
+  . bed_alignment.tsv: Contains all alignments between the sample and reference regions, including position mappings and alignment quality metrics.
+  . cases_summary.tsv: Documents any discrepancies found during the alignment analysis. When the sample and reference annotations differ, these cases are recorded here.
+      cases/: For each discrepancy identified in the analysis, corresponding sequence data is extracted:
+        *_ref_samp_original.bed: The original BED annotations for the case
+        *_regions.fa: Extracted FASTA sequences for the region
+        *_target_genes.fa: Target gene sequences extracted for this case
+      blast/: Contains BLAST analysis results:
+        Individual .blast.tsv files: BLAST output for each case with full alignment details
+        blast_summary.tsv: Aggregated summary containing the top BLAST hit from each case for quick reference
+
 The final BED files are written to:
 
 ```text
