@@ -1,0 +1,10 @@
+name: compare_similarity
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - biopython
+  - pandas
+  - matplotlib
+  - mafft = 7.525
