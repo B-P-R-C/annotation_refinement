@@ -69,7 +69,7 @@ rule differences_vs_ref:
 		"envs/compare.yaml"
 	shell:
 		"""
-		python scripts/barcode_similarity16.py --ref-fasta {input.ref_fa} --ref-bed {input.ref_bed} --sample-fasta {input.samp_fa} --sample-bed {input.samp_bed} --extract  --sample {wildcards.sample}_{wildcards.hap} --ref {wildcards.ref} --region {wildcards.region} --out-dir {params}
+		python scripts/barcode_similarity.py --ref-fasta {input.ref_fa} --ref-bed {input.ref_bed} --sample-fasta {input.samp_fa} --sample-bed {input.samp_bed} --extract  --sample {wildcards.sample}_{wildcards.hap} --ref {wildcards.ref} --region {wildcards.region} --out-dir {params}
 		"""
 
 
@@ -99,7 +99,7 @@ rule blastn_subjects:
 	threads: 4
 	shell:
 		"""
-		python scripts/blastn_summary14.py {input} --task blastn-short --outdir {params}
+		python scripts/blastn_summary.py {input} --task blastn-short --outdir {params}
 		"""
 
 
@@ -112,7 +112,7 @@ rule solving_discripencies:
     	"results/validate/{ref}_{region}/"
     shell:
         """
-		python scripts/group_anlysis13.py --no-replace-tag --fasta-output-dir {params} -o {output} {input} 
+		python scripts/group_analysis.py --no-replace-tag --fasta-output-dir {params} -o {output} {input} 
         """
 
 
@@ -124,7 +124,7 @@ rule writing_bed:
 		"results/finals/{ref}_{region}/{sample}_{hap}_{region}_final.bed"
 	shell:
 		"""
-		python scripts/apply_decisions3.py --decision-summary {input.decision} --input-bed {input.samp_bed} --output-bed {output}
+		python scripts/apply_decisions.py --decision-summary {input.decision} --input-bed {input.samp_bed} --output-bed {output}
 		"""
 
 
