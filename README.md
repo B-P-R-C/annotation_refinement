@@ -154,26 +154,20 @@ When multiple samples are analyzed, the workflow attempts to group genes that sh
 
 The grouped validation results are written to the validate/ directory and can be imported into tools such as Geneious for manual inspection.
 
-
-
 ## Annotation Decision Rules
 
-The following rules are used to determine annotation status:
+Gene annotations are evaluated using both sequence coverage and sequence identity relative to the reference annotation.
 
-* A gene must have at least 70% length coverage to be considered a valid match.
-* If gene coverage is below 70%, the gene is classified as not matched.
-* A perfect match requires:
-* 100% sequence identity
-* 100% coverage
-* If coverage is greater than 95% and sequence identity is greater than 95%, the gene is classified as a variant.
+In general, genes with insufficient aligned sequence support are discarded, while highly similar alignments are retained as either direct matches or sequence variants.
 
-Additional classification details and documentation will be added in future updates.
+The current classification thresholds are:
 
-
-
-the perfect cases then it needs to have coverage and identity of 100%. If the length coverage of the gene is below 70% it considered not a match. If its coverage is above 95% with identity above 95% then it’s considered a variant. All this information will later be in the Documentation of course.
-
-
+| Classification | Coverage | Identity | Reference Status | Sample Status | Decision |
+|---|---|---|---|---|---|
+| Exact Match | 100% | 100% | Present | Missing | Add annotation to sample |
+| Exact Match | 100% | 100% | Missing | Present | Remove annotation from sample |
+| Variant | > 95% | > 95% | Present or Missing | Present or Missing | No automatic change |
+| Not Matched | < 70% | Any | Present or Missing | Present or Missing | No automatic change |
 
 ### File Descriptions
 
