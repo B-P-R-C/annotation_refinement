@@ -1,7 +1,6 @@
 # Barcode similarity
-# Ver 0.0.18
-# By: Giang Le
-# BPRC
+# Ver 0.0.19
+# Giang Le
 
 #!/usr/bin/env python3
 
@@ -628,7 +627,6 @@ def main():
     ap.add_argument("--sample-fasta", required=True)
     ap.add_argument("--sample-bed", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--sample", required=True)
     ap.add_argument("--ref", required=True)
     ap.add_argument("--region", required=True)
     ap.add_argument("--extract", action="store_true")
@@ -649,6 +647,20 @@ def main():
 
     ref_bed_records = read_bed_records(args.ref_bed)
     sample_bed_records = read_bed_records(args.sample_bed)
+
+    # Derive the sample name from the first sample BED contig.
+    # Example:
+    #   R16065hap2_hybridPN_denovo_hap2__AMPH__...
+    # becomes:
+    #   R16065hap2_hybridPN_denovo_hap2
+    if not sample_bed_records:
+        raise ValueError("Sample BED file contains no usable records.")
+
+    sample_name = sample_bed_records[0]["contig"].split("__", 1)[0]
+    if not sample_name:
+        raise ValueError(
+            "Could not derive a sample name from the first sample BED contig."
+        )
 
     df_align = build_alignment_dataframe(ref_bed_records, sample_bed_records)
 
@@ -737,7 +749,7 @@ def main():
                 else (sample_len / ref_len) * 100.0
             )
 
-            case_label = f"{args.sample}_case{case_id:04d}"
+            case_label = f"{sample_name}_case{case_id:04d}"
 
             region_fasta = cases_dir / f"{case_label}_regions.fa"
             write_two_record_fasta(
@@ -797,7 +809,7 @@ def main():
                     continue
 
                 summ.write("\t".join([
-                    args.sample,
+                    sample_name,
                     args.ref,
                     args.region,
                     str(case_id),

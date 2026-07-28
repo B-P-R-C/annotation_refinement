@@ -1,152 +1,532 @@
+# --------------------------------------------------------------------
+# Annotation refinement
+# By Giang Le
+# ver 0.0.2
+# --------------------------------------------------------------------
+
+import re
 import pandas as pd
 from pathlib import Path
-
-REFERENCE_PATH = "/path/to/references/"
-SAMPLE_FASTA_PATH = "/path/to/sample/fasta/"
-SAMPLE_BED_PATH = "/path/to/sample/bed/"
-
-REFS, REF_REGIONS = glob_wildcards(REFERENCE_PATH + "{ref}_{region}.fasta")
-SAMPLES, HAPS, REGIONS = glob_wildcards(SAMPLE_FASTA_PATH + "{sample}_{hap}_{region}.fasta")
+from snakemake.io import expand
 
 
-print(REFS, REF_REGIONS)
-print(SAMPLES, HAPS, REGIONS)
+# --------------------------------------------------------------------
+# Config
+# --------------------------------------------------------------------
 
-df = pd.DataFrame({"sample": SAMPLES, "hap": HAPS, "region": REGIONS}).drop_duplicates()
+configfile: "config/config.yaml"
 
-REGIONS = sorted(df["region"].unique().tolist())
-SAMPLES = sorted(df["sample"].unique().tolist())
-HAPS = sorted(df["hap"].unique().tolist())
+RUNS = config["references"]
+
+if not RUNS:
+    raise ValueError("config.yaml must define at least one entry under 'references'")
+
+REFS = sorted(RUNS)
 
 
-def summaries_for_blast(wc):
-    sub = df[df["region"].astype(str).str.strip() == wc.region]
-    n = len(sub)
+# --------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------
 
-    return expand(
-        "results/analysis/{{ref}}_{{region}}/{sample}_{hap}_{{ref}}_{{region}}/blast/blast_summary.tsv",
-        zip,
-        sample=sub["sample"].tolist(),
-        hap=sub["hap"].tolist(),
+def regex_union(values):
+    """Create a safe regex union for Snakemake wildcard constraints."""
+    return "|".join(re.escape(str(value)) for value in sorted(set(values)))
+
+
+def parse_sample_region_file(path):
+    """
+    Parse an extracted sample FASTA or BED filename from VDJ-insight.
+
+    Expected structure:
+
+    <sample>__<left_gene>__<right_gene>__<contig>__extracted__<region>.<extension>
+
+    The sample is everything before the first "__".
+
+    Examples:
+    """
+
+    match = re.match(
+        r"^(?P<sample>.+?)__"
+        r".+?__"
+        r".+?__"
+        r".+?"
+        r"__extracted__"
+        r"(?P<region>TRA|TRB|TRG)"
+        r"\.(?P<ext>fasta|fa|fna|bed)$",
+        path.name,
     )
 
-REGIONS = sorted(df["region"].unique().tolist())
+    if not match:
+        raise ValueError(
+            f"Unexpected sample filename: {path.name}\n"
+            "Expected:\n"
+            "<sample>__<left_gene>__<right_gene>__<contig>"
+            "__extracted__<TRA|TRB|TRG>.<fasta|fa|fna|bed>"
+        )
+
+    return {
+        "sample": match.group("sample"),
+        "region": match.group("region"),
+        "path": str(path),
+        "basename": path.name,
+    }
+
+
+def load_sample_file_table(ref, run_config):
+    """
+    Find sample FASTAs and BEDs and match them using:
+
+        sample, region
+
+    Each sample/region combination must have exactly one FASTA and one BED.
+    """
+
+    sample_fasta_path = Path(run_config["sample_fasta_path"])
+    sample_bed_path = Path(run_config["sample_bed_path"])
+
+    fasta_paths = sorted(
+        list(sample_fasta_path.glob("*.fasta"))
+        + list(sample_fasta_path.glob("*.fa"))
+        + list(sample_fasta_path.glob("*.fna"))
+    )
+
+    bed_paths = sorted(sample_bed_path.glob("*.bed"))
+
+    if not fasta_paths:
+        raise ValueError(f"No sample FASTA files found in {sample_fasta_path}")
+
+    if not bed_paths:
+        raise ValueError(f"No sample BED files found in {sample_bed_path}")
+
+    fasta_df = pd.DataFrame(
+        parse_sample_region_file(path) for path in fasta_paths
+    ).rename(
+        columns={
+            "path": "fasta",
+            "basename": "fasta_basename",
+        }
+    )
+
+    bed_df = pd.DataFrame(
+        parse_sample_region_file(path) for path in bed_paths
+    ).rename(
+        columns={
+            "path": "bed",
+            "basename": "bed_basename",
+        }
+    )
+
+    key_columns = ["sample", "region"]
+
+    duplicate_fastas = fasta_df[
+        fasta_df.duplicated(key_columns, keep=False)
+    ]
+
+    if not duplicate_fastas.empty:
+        raise ValueError(
+            "Multiple FASTA files found for the same sample and region:\n"
+            + duplicate_fastas[
+                key_columns + ["fasta"]
+            ].to_string(index=False)
+        )
+
+    duplicate_beds = bed_df[
+        bed_df.duplicated(key_columns, keep=False)
+    ]
+
+    if not duplicate_beds.empty:
+        raise ValueError(
+            "Multiple BED files found for the same sample and region:\n"
+            + duplicate_beds[
+                key_columns + ["bed"]
+            ].to_string(index=False)
+        )
+
+    merged = fasta_df.merge(
+        bed_df,
+        on=key_columns,
+        how="left",
+        validate="one_to_one",
+    )
+
+    missing_beds = merged[merged["bed"].isna()]
+
+    if not missing_beds.empty:
+        raise ValueError(
+            "Some sample FASTA files do not have matching BED files:\n"
+            + missing_beds[
+                ["sample", "region", "fasta"]
+            ].to_string(index=False)
+        )
+
+    merged.insert(0, "ref", ref)
+    return merged
+
+
+def load_reference_table(ref_name, run_config):
+
+    reference_path = Path(run_config["reference_path"])
+
+    fasta_paths = sorted(
+        list(reference_path.glob("*.fasta"))
+        + list(reference_path.glob("*.fa"))
+        + list(reference_path.glob("*.fna"))
+    )
+
+    records = []
+
+    for fasta in fasta_paths:
+        match = re.match(
+            r"^(?P<ref>.+)_(?P<region>TRA|TRB|TRG)"
+            r"\.(?:fasta|fa|fna)$",
+            fasta.name,
+        )
+
+        if not match:
+            continue
+
+        ref = match.group("ref")
+        region = match.group("region")
+
+        if ref != ref_name:
+            continue
+
+        records.append(
+            {
+                "ref": ref,
+                "region": region,
+                "fasta": str(fasta),
+                "bed": str(reference_path / f"{ref}_{region}.bed"),
+            }
+        )
+
+    if not records:
+        raise ValueError(
+            f"No reference FASTA files found for ref={ref_name} "
+            f"in {reference_path}"
+        )
+
+    ref_df = pd.DataFrame(records)
+
+    duplicates = ref_df[
+        ref_df.duplicated(["ref", "region"], keep=False)
+    ]
+
+    if not duplicates.empty:
+        raise ValueError(
+            "Multiple reference FASTAs found for the same ref and region:\n"
+            + duplicates.to_string(index=False)
+        )
+
+    missing_beds = ref_df[
+        ~ref_df["bed"].apply(lambda path: Path(path).exists())
+    ]
+
+    if not missing_beds.empty:
+        raise ValueError(
+            "Some reference FASTAs do not have matching BED files:\n"
+            + missing_beds[
+                ["ref", "region", "fasta", "bed"]
+            ].to_string(index=False)
+        )
+
+    return ref_df
+
+
+def reference_excel(wildcards):
+    """Return the Excel input configured for this reference."""
+    try:
+        return RUNS[wildcards.ref]["excel_input"]
+    except KeyError:
+        raise ValueError(
+            f"Missing 'excel_input' for reference {wildcards.ref} "
+            "in config.yaml"
+        )
+        
+# --------------------------------------------------------------------
+# Load metadata
+# --------------------------------------------------------------------
+
+sample_tables = []
+reference_tables = []
+
+for ref_name, run_config in RUNS.items():
+    sample_tables.append(load_sample_file_table(ref_name, run_config))
+    reference_tables.append(load_reference_table(ref_name, run_config))
+
+df = pd.concat(sample_tables, ignore_index=True)
+ref_df = pd.concat(reference_tables, ignore_index=True)
+
+SAMPLES = sorted(df["sample"].unique())
+SAMPLE_REGIONS = sorted(df["region"].unique())
+REF_REGIONS = sorted(ref_df["region"].unique())
+REGIONS = sorted(set(SAMPLE_REGIONS) & set(REF_REGIONS))
+
+REF_REGION_PAIRS = sorted(
+    set(map(tuple, df[["ref", "region"]].drop_duplicates().to_numpy()))
+    & set(map(tuple, ref_df[["ref", "region"]].drop_duplicates().to_numpy()))
+)
+
+if not REGIONS:
+    raise ValueError(
+        "No shared regions were found between samples and reference.\n"
+        f"Sample regions: {SAMPLE_REGIONS}\n"
+        f"Reference regions: {REF_REGIONS}"
+    )
+
+print("Sample files:")
+print(df.to_string(index=False))
+
+print("\nReference files:")
+print(ref_df.to_string(index=False))
+
+print("\nSAMPLES:", SAMPLES)
+print("REGIONS:", REGIONS)
+print("REFS:", REFS)
+
+
+# --------------------------------------------------------------------
+# Input functions
+# --------------------------------------------------------------------
+
+def sample_row(wildcards):
+    """Return one row for a sample and region."""
+
+    subset = df[
+        (df["ref"] == wildcards.ref)
+        & (df["sample"] == wildcards.sample)
+        & (df["region"] == wildcards.region)
+    ]
+
+    if len(subset) != 1:
+        raise ValueError(
+            f"Expected one row for sample={wildcards.sample}, "
+            f"region={wildcards.region}; found {len(subset)}"
+        )
+
+    return subset.iloc[0]
+
+
+def sample_fasta(wildcards):
+    return sample_row(wildcards)["fasta"]
+
+
+def sample_bed(wildcards):
+    return sample_row(wildcards)["bed"]
+
+
+def reference_row(wildcards):
+    """Return one reference row for a reference and region."""
+
+    subset = ref_df[
+        (ref_df["ref"] == wildcards.ref)
+        & (ref_df["region"] == wildcards.region)
+    ]
+
+    if len(subset) != 1:
+        raise ValueError(
+            f"Expected one reference row for ref={wildcards.ref}, "
+            f"region={wildcards.region}; found {len(subset)}"
+        )
+
+    return subset.iloc[0]
+
+
+def reference_fasta(wildcards):
+    return reference_row(wildcards)["fasta"]
+
+
+def reference_bed(wildcards):
+    return reference_row(wildcards)["bed"]
+
+
+def blast_summaries(wildcards):
+    """Return all BLAST summaries for one reference region."""
+
+    subset = df[
+        (df["ref"] == wildcards.ref)
+        & (df["region"] == wildcards.region)
+    ]
+
+    if subset.empty:
+        raise ValueError(
+            f"No samples found for region={wildcards.region}"
+        )
+
+    return [
+        (
+            f"results/analysis/{wildcards.ref}_{wildcards.region}/"
+            f"{row.sample}_{wildcards.ref}_{wildcards.region}/"
+            "blast/blast_summary.tsv"
+        )
+        for row in subset.itertuples(index=False)
+    ]
+
+
+def reference_decision_summaries(wildcards):
+    """Return decision summaries only for regions available for this reference."""
+
+    regions = [
+        region for ref, region in REF_REGION_PAIRS
+        if ref == wildcards.ref
+    ]
+
+    return expand(
+        "results/validate/{ref}_{region}/decision_summary.tsv",
+        ref=wildcards.ref,
+        region=regions,
+    )
+
+
+# --------------------------------------------------------------------
+# Wildcard constraints
+# --------------------------------------------------------------------
 
 wildcard_constraints:
-	ref = "|".join(REFS),
-	hap = "|".join(HAPS),
+    ref=regex_union(REFS),
+    sample=regex_union(SAMPLES),
+    region=regex_union(REGIONS),
 
+
+# --------------------------------------------------------------------
+# Rules
+# --------------------------------------------------------------------
 
 rule all:
     input:
         expand(
             "results/validate/{ref}_{region}/decision_summary.tsv",
-            ref=REF,
-            region=REGIONS,
+            zip,
+            ref=[ref for ref, region in REF_REGION_PAIRS],
+            region=[region for ref, region in REF_REGION_PAIRS],
         ),
         expand(
-            "results/finals/{ref}_{region}/{sample}_{hap}_{region}_final.bed",
-            zip,
-            ref=[REF] * len(df),
-            sample=df["sample"].tolist(),
-            hap=df["hap"].tolist(),
-            region=df["region"].tolist(),
+            "results/validate/{ref}_annotation_report_all.xlsx",
+            ref=REFS,
         )
 
 
-
 rule differences_vs_ref:
-	input:
-		samp_fa = SAMPLE_FASTA_PATH + "{sample}_{hap}_{region}.fasta",
-		samp_bed = SAMPLE_BED_PATH + "{sample}_{hap}_{region}.bed",
-		ref_fa = REFERENCE_PATH + "{ref}_{region}.fasta",
-		ref_bed = REFERENCE_PATH + "{ref}_{region}.bed",
-	output:
-		"results/analysis/{ref}_{region}/{sample}_{hap}_{ref}_{region}/cases_summary.tsv"
-	params:
-		"results/analysis/{ref}_{region}/{sample}_{hap}_{ref}_{region}"
-	conda:
-		"envs/compare.yaml"
-	shell:
-		"""
-		python scripts/barcode_similarity.py --ref-fasta {input.ref_fa} --ref-bed {input.ref_bed} --sample-fasta {input.samp_fa} --sample-bed {input.samp_bed} --extract  --sample {wildcards.sample}_{wildcards.hap} --ref {wildcards.ref} --region {wildcards.region} --out-dir {params}
-		"""
+    input:
+        samp_fa=sample_fasta,
+        samp_bed=sample_bed,
+        ref_fa=reference_fasta,
+        ref_bed=reference_bed,
+    output:
+        (
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/cases_summary.tsv"
+        )
+    params:
+        outdir=(
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}"
+        )
+    conda:
+        "../envs/compare.yaml"
+    shell:
+        """
+        mkdir -p {params.outdir}
+
+        python scripts/barcode_similarity.py \
+            --ref-fasta {input.ref_fa} \
+            --ref-bed {input.ref_bed} \
+            --sample-fasta {input.samp_fa} \
+            --sample-bed {input.samp_bed} \
+            --extract \
+            --ref {wildcards.ref} \
+            --region {wildcards.region} \
+            --out-dir {params.outdir}
+        """
 
 
 rule copy_samples:
-	input:
-		samp_fa = SAMPLE_FASTA_PATH + "{sample}_{hap}_{region}.fasta",
-		samp_bed = SAMPLE_BED_PATH + "{sample}_{hap}_{region}.bed",
-	output:
-		samp_fa = "results/samples/region/{sample}_{hap}_{region}.fasta",
-		samp_bed = "results/samples/region/{sample}_{hap}_{region}.bed",
-	shell:
-		"""
-		cp {input.samp_fa} {output.samp_fa}
-		cp {input.samp_bed} {output.samp_bed}
-		"""
+    input:
+        samp_fa=sample_fasta,
+        samp_bed=sample_bed,
+    output:
+        samp_fa="results/samples/region/{ref}/{sample}_{region}.fasta",
+        samp_bed="results/samples/region/{ref}/{sample}_{region}.bed",
+    shell:
+        """
+        mkdir -p results/samples/region/{wildcards.ref}
+
+        cp {input.samp_fa} {output.samp_fa}
+        cp {input.samp_bed} {output.samp_bed}
+        """
 
 
 rule blastn_subjects:
-	input:
-		rules.differences_vs_ref.output,
-	output:
-		"results/analysis/{ref}_{region}/{sample}_{hap}_{ref}_{region}/blast/blast_summary.tsv"
-	conda:
-		"envs/blast.yaml"
-	params:
-		"results/analysis/{ref}_{region}/{sample}_{hap}_{ref}_{region}/blast/"
-	threads: 4
-	shell:
-		"""
-		python scripts/blastn_summary.py {input} --task blastn-short --outdir {params}
-		"""
+    input:
+        rules.differences_vs_ref.output
+    output:
+        (
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/blast/blast_summary.tsv"
+        )
+    params:
+        outdir=(
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/blast"
+        )
+    conda:
+        "../envs/blast.yaml"
+    threads:
+        4
+    shell:
+        """
+        mkdir -p {params.outdir}
+
+        python scripts/blastn_summary.py \
+            {input} \
+            --task blastn-short \
+            --outdir {params.outdir}
+        """
+
+
 
 
 rule solving_discripencies:
     input:
-        summaries_for_blast
+        blast_summaries
     output:
         "results/validate/{ref}_{region}/decision_summary.tsv"
     params:
-    	"results/validate/{ref}_{region}/"
+        outdir="results/validate/{ref}_{region}"
     shell:
         """
-		python scripts/group_analysis.py --no-replace-tag --fasta-output-dir {params} -o {output} {input} 
+        mkdir -p {params.outdir}
+
+        python scripts/group_anlysis.py \
+            --no-replace-tag \
+            --fasta-output-dir {params.outdir} \
+            -o {output} \
+            {input}
         """
 
 
-rule writing_bed:
-	input:
-		decision = rules.solving_discripencies.output,
-		samp_bed = SAMPLE_BED_PATH + "{sample}_{hap}_{region}.bed",
-	output:
-		"results/finals/{ref}_{region}/{sample}_{hap}_{region}_final.bed"
-	shell:
-		"""
-		python scripts/apply_decisions.py --decision-summary {input.decision} --input-bed {input.samp_bed} --output-bed {output}
-		"""
+rule combine_discripency_summares:
+    input:
+        reference_decision_summaries
+    output:
+        "results/validate/{ref}_final_decision_summary.tsv"
+    shell:
+        """
+        awk 'NR == 1 || FNR > 1' {input} > {output}
+        """
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+rule writing_excel:
+    input:
+        decision=rules.combine_discripency_summares.output,
+        excel=reference_excel,
+    output:
+        "results/validate/{ref}_annotation_report_all.xlsx"
+    shell:
+        """
+        python scripts/apply_decisions_excel.py \
+            --decision-summary {input.decision} \
+            --input-excel {input.excel} \
+            --output-excel {output}
+        """

@@ -5,3 +5,5 @@ channels:
 dependencies:
   - blast=2.16
   - python
+  - emboss
+  - biopython
