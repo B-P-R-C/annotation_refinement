@@ -1,0 +1,8 @@
+references:
+  Reference_name:
+    reference_path: "/path/to/references"
+    sample_fasta_path: "/path/to/fasta"
+    sample_bed_path: "/path/to/BED"
+    excel_input: "/path/to/vdj_insight_excel_report.xlsx"
+
+
