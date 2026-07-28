@@ -424,7 +424,7 @@ rule differences_vs_ref:
             "{sample}_{ref}_{region}"
         )
     conda:
-        "../envs/compare.yaml"
+        "envs/compare.yaml"
     shell:
         """
         mkdir -p {params.outdir}
@@ -471,7 +471,7 @@ rule blastn_subjects:
             "{sample}_{ref}_{region}/blast"
         )
     conda:
-        "../envs/blast.yaml"
+        "envs/blast.yaml"
     threads:
         4
     shell:
