@@ -14,7 +14,7 @@ from snakemake.io import expand
 # Config
 # --------------------------------------------------------------------
 
-configfile: "config/config.yaml"
+configfile: "config/config_runs.yaml"
 
 RUNS = config["references"]
 
@@ -275,6 +275,7 @@ if not REGIONS:
         f"Reference regions: {REF_REGIONS}"
     )
 
+'''
 print("Sample files:")
 print(df.to_string(index=False))
 
@@ -284,7 +285,7 @@ print(ref_df.to_string(index=False))
 print("\nSAMPLES:", SAMPLES)
 print("REGIONS:", REGIONS)
 print("REFS:", REFS)
-
+'''
 
 # --------------------------------------------------------------------
 # Input functions
@@ -341,7 +342,7 @@ def reference_bed(wildcards):
     return reference_row(wildcards)["bed"]
 
 
-def blast_summaries(wildcards):
+def alignment_summaries(wildcards):
     """Return all BLAST summaries for one reference region."""
 
     subset = df[
@@ -358,7 +359,7 @@ def blast_summaries(wildcards):
         (
             f"results/analysis/{wildcards.ref}_{wildcards.region}/"
             f"{row.sample}_{wildcards.ref}_{wildcards.region}/"
-            "blast/blast_summary.tsv"
+            "blast/alignments_summary.tsv"
         )
         for row in subset.itertuples(index=False)
     ]
@@ -378,6 +379,15 @@ def reference_decision_summaries(wildcards):
         region=regions,
     )
 
+DIFFERENCE_OUTPUTS = sorted(
+    {
+        (
+            f"results/analysis/{row.ref}_{row.region}/"
+            f"{row.sample}_{row.ref}_{row.region}/blast/needle_results.tsv"
+        )
+        for row in df.itertuples(index=False)
+    }
+)
 
 # --------------------------------------------------------------------
 # Wildcard constraints
@@ -395,6 +405,7 @@ wildcard_constraints:
 
 rule all:
     input:
+#        DIFFERENCE_OUTPUTS,
         expand(
             "results/validate/{ref}_{region}/decision_summary.tsv",
             zip,
@@ -461,15 +472,22 @@ rule blastn_subjects:
     input:
         rules.differences_vs_ref.output
     output:
-        (
+        blast=(
             "results/analysis/{ref}_{region}/"
-            "{sample}_{ref}_{region}/blast/blast_summary.tsv"
-        )
+            "{sample}_{ref}_{region}/blast/blast_results.tsv"
+        ),
+        needle_candidates=(
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/blast/needle_candidates.tsv"
+        ),
     params:
         outdir=(
             "results/analysis/{ref}_{region}/"
             "{sample}_{ref}_{region}/blast"
-        )
+        ),
+        min_ident=85,
+        min_cov=85,
+        needle_min_cov=85,
     conda:
         "envs/blast.yaml"
     threads:
@@ -478,18 +496,54 @@ rule blastn_subjects:
         """
         mkdir -p {params.outdir}
 
-        python scripts/blastn_summary.py \
+        python scripts/blastn_summary_split.py \
             {input} \
             --task blastn-short \
-            --outdir {params.outdir}
+            --blast-output {output.blast} \
+            --outdir {params.outdir} \
+            --min-pident {params.min_ident} \
+            --min-cov {params.min_cov} \
+            --needle-min-cov {params.needle_min_cov} \
+            --needle-candidates {output.needle_candidates}
         """
 
+rule needle_fallback:
+    input:
+        candidates=rules.blastn_subjects.output.needle_candidates
+    output:
+        (
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/blast/needle_results.tsv"
+        )
+    conda:
+        "envs/needle.yaml"
+    shell:
+        """
+        python scripts/run_needle.py \
+            {input.candidates} \
+            --output {output}
+        """
 
-
+rule combine_alignment_results:
+    input:
+        blast=rules.blastn_subjects.output.blast,
+        needle=rules.needle_fallback.output,
+    output:
+        (
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/blast/alignments_summary.tsv"
+        )
+    shell:
+        """
+        python scripts/combine_alignment_results.py \
+            --blast {input.blast} \
+            --needle {input.needle} \
+            --output {output}
+        """
 
 rule solving_discripencies:
     input:
-        blast_summaries
+        alignment_summaries
     output:
         "results/validate/{ref}_{region}/decision_summary.tsv"
     params:
@@ -504,6 +558,7 @@ rule solving_discripencies:
             -o {output} \
             {input}
         """
+
 
 
 rule combine_discripency_summares:
