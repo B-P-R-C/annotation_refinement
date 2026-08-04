@@ -1,244 +1,134 @@
 # Region Analysis Snakemake Pipeline
 
-A Snakemake-based refinement pipeline for detecting and annotating gene fragments within complex immune regions, such as T-cell receptor (TCR) loci.
+A Snakemake-based refinement pipeline for detecting and annotating gene fragments within complex immune regions (e.g. T-cell receptor loci).
 
-The workflow compares genomic regions from sample assemblies against a selected reference region using corresponding FASTA and BED annotation files. It performs sequence alignments, generates BLAST-based summaries, and identifies annotation discrepancies between the sample and reference.
+This README has been updated to reflect changes in the `ver3` Snakefile and configuration-driven inputs.
 
+## Key changes in ver3
 
-This pipeline has been tested on both human and macaque datasets.
-
-## Features
-
-* Comparative analysis between sample and reference regions
-* Detection and annotation of genes using BLASTN
-* Automated discrepancy detection between annotations
-* Reproducible workflow implemented in Snakemake
-
----
-
-## Input Requirements
-
-The pipeline requires:
-
-* Reference FASTA files
-* Reference BED files
-* Sample FASTA files
-* Sample BED files
-
-
-### Input File Pahts
-
-The workflow uses three input directories:
+- The workflow is configured via `config/config_runs.yaml` and supports multiple named references (keys under `references`).
+- Sample input filenames are no longer parsed from a simple underscore convention; instead the pipeline expects files produced by VDJ-insight extraction with the pattern:
 
 ```
-REFERENCE_PATH = "/path/to/references/"
-SAMPLE_FASTA_PATH = "/path/to/sample/fasta/"
-SAMPLE_BED_PATH = "/path/to/sample/bed/"
+<sample>__<left_gene>__<right_gene>__<contig>__extracted__<region>.<fasta|fa|fna|bed>
 ```
 
-You can change these paths at the top of the Snakefile.
+Example: `SampleA__TRAV1__TRAJ33__contig_1__extracted__TRA.fasta`.
 
----
+- Reference FASTA/ BED discovery is done per-reference directory supplied in the config. References must be named like `{ref}_{region}.fasta` and `{ref}_{region}.bed` (e.g. `T2T-MMU8v1.0_TRA.fasta`).
 
-## Important Naming Rule
+- Outputs and intermediate directories were reorganised. Notable paths:
+  - Copied sample files: `results/samples/region/{ref}/{sample}_{region}.fasta` and `.bed`
+  - Analysis per comparison: `results/analysis/{ref}_{region}/{sample}_{ref}_{region}/...`
+  - BLAST outputs: `.../blast/blast_results.tsv`, `.../blast/needle_candidates.tsv`, `.../blast/alignments_summary.tsv`
+  - Validation/grouping outputs: `results/validate/{ref}_{region}/decision_summary.tsv`
+  - Final Excel report per reference: `results/validate/{ref}_annotation_report_all.xlsx`
 
-The pipeline uses the filename to identify:
+- The pipeline now requires an `excel_input` path per reference in the config (used for producing the final annotated Excel report).
 
-```text
-{sample}_{haplotype}_{region}
+## Input requirements
+
+The pipeline requires, per named reference (see `config/config_runs.yaml`):
+
+- reference_path: directory containing reference FASTA/BED files named `{ref}_{region}.fasta` / `{ref}_{region}.bed`
+- sample_fasta_path: directory containing sample FASTA files (extracted files from VDJ-insight)
+- sample_bed_path: directory containing sample BED files (matching extracted FASTA filenames)
+- excel_input: path to an input Excel file used to produce the final annotation report for that reference
+
+Allowed regions scanned by the workflow: TRA, TRB, TRG.
+
+Example `config/config_runs.yaml` snippet:
+
+```yaml
+references:
+  T2T-MMU8v1.0:
+    reference_path: /path/to/references/T2T-MMU8v1.0/
+    sample_fasta_path: /path/to/samples/extracted/fasta/
+    sample_bed_path: /path/to/samples/extracted/bed/
+    excel_input: /path/to/input/T2T-MMU8v1.0_input.xlsx
 ```
 
-Example:
+Note: the pipeline will validate that each sample/region pair has exactly one FASTA and one BED and that each reference FASTA has a matching BED.
 
-```text
-Sample1_hap1_TRA.fasta
-```
+## File / filename expectations
 
-Snakemake reads:
-
-```text
-sample = Sample1
-hap    = hap1
-region = TRA
-```
-
-The corresponding BED file must use the same naming convention:
-
-```text
-Sample1_hap1_TRA.bed
-```
-
-## Reference Files
-
-Reference files must be in:
-
-```text
-REFERENCE_PATH
-```
-
-The reference FASTA files must be named as follows:
-
-```text
-{ref}_{region}.fasta
-```
-
-Example:
-
-```text
-T2T-MMU8v1.0_TRA.fasta
-T2T-MMU8v1.0_TRB.fasta
-```
-
-The reference BED files must be named as follows:
-
-```text
-{ref}_{region}.bed
-```
-
-Example:
-
-```text
-T2T-MMU8v1.0_TRA.bed
-T2T-MMU8v1.0_TRB.bed
-```
-
-The Snakefile finds reference files automatically.
-
-## Output Files
-
-The workflow generates a detailed analysis directory for each sample-reference comparison:
+- Sample files (FASTA/BED) must match the regex used by the Snakefile:
 
 ```
-Sample_hap_reference_region/
-├── bed_alignment.tsv
-├── cases_summary.tsv
-├── analysis/
-│   ├── Sample1_hap1_case0001_ref_samp_original.bed
-│   ├── Sample1_hap1_case0001_regions.fa
-│   ├── Sample1_hap1_case0001_target_genes.fa
-│   ├── Sample1_hap1_case0002_ref_samp_original.bed
-│   ├── Sample1_hap1_case0002_regions.fa
-│   └── Sample1_hap1_case0002_target_genes.fa
-├── blast/
-│   ├── Sample1_hap1_case0001.blast.tsv
-│   ├── Sample1_hap1_case0002.blast.tsv
-│   └── blast_summary.tsv
-└── validate/
-    ├── Reference_gene_flanking_genes_status_decision_group.fasta
-    ├── Reference_gene_flanking_genes_status_decision_group.bed
-    └── decision_summary.tsv
+^(?P<sample>.+?)__.+?__.+?__.+?__extracted__(?P<region>TRA|TRB|TRG)\.(?:fasta|fa|fna|bed)$
 ```
 
-## Workflow Description
-
-The pipeline processes each sample independently against the selected reference region. The full alignment between sample and reference annotations is written to:
+- Reference FASTA names must match:
 
 ```
-
-bed_alignment.tsv
+(?P<ref>.+)_(?P<region>TRA|TRB|TRG)\.(?:fasta|fa|fna)
 ```
 
-Annotation discrepancies, including insertions, deletions, and missing genes, are summarized in:
+and the corresponding BED must be named `{ref}_{region}.bed`.
 
+## Outputs
 
-```
-cases_summary.tsv
-```
+For each comparison between a sample and a reference region the pipeline creates an analysis directory:
 
+results/analysis/{ref}_{region}/{sample}_{ref}_{region}/
+- cases_summary.tsv            (discrepancy cases extracted by barcode_similarity)
+- blast/
+  - blast_results.tsv         (BLAST summary for the case set)
+  - needle_candidates.tsv     (candidates for Needleman–Wunsch fallback)
+  - alignments_summary.tsv    (combined BLAST + needle alignments)
 
-For each discrepancy case, the workflow extracts the relevant genomic regions and associated gene annotations using the provided FASTA and BED files.
+The pipeline also writes grouped validation outputs to:
 
-BLASTN is then used to align target genes against both the reference and sample regions. The resulting alignment files are written to the blast/ directory.
+results/validate/{ref}_{region}/decision_summary.tsv
 
-When multiple samples are analyzed, the workflow attempts to group genes that share the same flanking genes to support downstream validation and comparative analysis.
+and produces a per-reference Excel report:
 
-The grouped validation results are written to the validate/ directory and can be imported into tools such as Geneious for manual inspection.
+results/validate/{ref}_annotation_report_all.xlsx
 
-## Annotation Decision Rules
+Sample files are copied for convenience to:
 
-Gene annotations are evaluated using both sequence coverage and sequence identity relative to the reference annotation.
+results/samples/region/{ref}/{sample}_{region}.fasta
+results/samples/region/{ref}/{sample}_{region}.bed
 
-In general, genes with insufficient aligned sequence support are discarded, while highly similar alignments are retained as either direct matches or sequence variants.
+Final refined BED output (if/when produced by downstream decision-application scripts) is expected under a `results/finals/` hierarchy (previous README references); the current ver3 workflow focuses on producing decision summaries and the Excel report.
 
-The current classification thresholds are:
+## Pipeline steps (high level)
 
-| Classification | Coverage | Identity | Reference Status | Sample Status | Decision |
-|---|---|---|---|---|---|
-| Exact Match | 100% | 100% | Present | Missing | Add annotation to sample |
-| Exact Match | 100% | 100% | Missing | Present | Remove annotation from sample |
-| Variant | > 95% | > 95% | Present or Missing | Present or Missing | No automatic change |
-| Not Matched | < 70% | Any | Present or Missing | Present or Missing | No automatic change |
+- differences_vs_ref: runs barcode_similarity to compare reference and sample annotations and extract discrepancy cases (produces `cases_summary.tsv` and extracted sequence files).
+- copy_samples: copies sample FASTA/BED into `results/samples/region/{ref}` for easier look-up.
+- blastn_subjects: runs BLAST-based summary and splits results, producing BLAST and needle candidate tables.
+- needle_fallback: runs Needleman–Wunsch alignments on candidates when needed.
+- combine_alignment_results: merges BLAST and needle results into `alignments_summary.tsv`.
+- solving_discripencies: groups cases with shared flanking genes and writes decision summaries and validation FASTAs.
+- combine_discripency_summares and writing_excel: aggregate region-level decision summaries into a per-reference TSV and create the final Excel report using the provided `excel_input`.
 
-### File Descriptions
+## Annotation decision rules
 
-    bed_alignment.tsv: Contains all alignments between the sample and reference regions, including position mappings and alignment quality metrics.
-    cases_summary.tsv: Documents any discrepancies found during the alignment analysis. When the sample and reference annotations differ, these cases are recorded here.
-    
-    cases/: For each discrepancy identified in the analysis, corresponding sequence data is extracted:
-        *_ref_samp_original.bed: The original BED annotations for the case
-        *_regions.fa: Extracted FASTA sequences for the region
-        *_target_genes.fa: Target gene sequences extracted for this case
-    blast/: Contains BLAST analysis results:
-        Individual .blast.tsv files: BLAST output for each case with full alignment details
-        blast_summary.tsv: Aggregated summary containing the top BLAST hit from each case for quick reference
+The existing decision thresholds and classifications remain as a guide in the pipeline. Briefly:
 
-The final BED files are written to:
+- Exact Match: 100% coverage and 100% identity
+- Variant: >95% coverage and >95% identity (no automatic change)
+- Not Matched: <70% coverage (no automatic change)
 
-```text
-results/finals/{ref}_{region}/{sample}_{hap}_{region}_final.bed
-```
+These thresholds are applied during BLAST/needle evaluation and grouping; final decisions are emitted in the `decision_summary.tsv` files.
 
-## File Descriptions
-bed_alignment.tsv
+## Running the workflow
 
-Contains all alignments between the sample and reference regions, including positional mappings and alignment quality metrics.
-
-cases_summary.tsv
-
-Summarizes annotation discrepancies identified during the comparison between the sample and reference annotations.
-
-analysis/
-
-For each discrepancy case, the workflow extracts supporting sequence and annotation data:
-
-*_ref_samp_original.bed
-Original BED annotations associated with the discrepancy case
-*_regions.fa
-Extracted FASTA sequences for the affected genomic region
-*_target_genes.fa
-Target gene sequences extracted for downstream BLAST analysis
-blast/
-
-Contains BLAST alignment results for each discrepancy case.
-
-Individual .blast.tsv files
-Full BLAST alignment results for each case
-blast_summary.tsv
-Summary table containing the top BLAST hit for each analyzed case
-Final Output Files
-
-The final refined BED annotations are written to:
-
-results/finals/{ref}_{region}/{sample}_{hap}_{region}_final.bed
-
-
-
-## Running the Workflow
-
-Run the full workflow with:
+Ensure `config/config_runs.yaml` is populated and then run (example):
 
 ```bash
 snakemake -s annotation_refinement.smk --cores 8 --use-conda
 ```
 
+The pipeline will inspect the `references` mapping in the config and run the rules for all configured references and regions that have matching sample and reference files.
+
+## Notes / ideas
+
+- The Snakefile now uses pandas to validate input files strictly — ensure your sample extraction step produces exactly one FASTA and one BED per sample/region.
+- Consider using a single directory for both FASTA and BED sample extracts (the pipeline currently expects separate `sample_fasta_path` and `sample_bed_path` per run config).
 
 ---
 
-## Logs:
-
-
-
-## Ideas:
-
-* Single directory for sample (fasta and bed)
-* Clean up columns in final table.
+If you'd like, I can also:
+- Update the README to include example outputs (snippets) from a real run, or
+- Add an example `config/config_runs.yaml` file into the repo (on branch `ver3`) to make it easier for users to get started.
