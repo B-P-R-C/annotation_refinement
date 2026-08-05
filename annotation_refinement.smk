@@ -14,7 +14,7 @@ from snakemake.io import expand
 # Config
 # --------------------------------------------------------------------
 
-configfile: "config/config_runs.yaml"
+configfile: "config/config.yaml"
 
 RUNS = config["references"]
 
@@ -517,10 +517,16 @@ rule needle_fallback:
         )
     conda:
         "envs/needle.yaml"
+    params:
+        outdir=(
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/blast"
+        )
     shell:
         """
         python scripts/run_needle.py \
             {input.candidates} \
+            --outdir {params.outdir} \
             --output {output}
         """
 
