@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-__version__ = "0.3.0"
+__version__ = "0.0.2"
 
 SUMMARY_HEADER = [
     "sample",
@@ -58,6 +58,7 @@ NEEDLE_REQUIRED = {
     "length",
     "sstart",
     "send",
+    "target_sequence",
     "qcov",
     "btop",
     "score",
@@ -182,12 +183,18 @@ def overlay_needle(
     needle: dict[str, str],
     min_pident: float,
     min_cov: float,
-) -> tuple[dict[str, Any], bool]:
+) -> dict[str, Any]:
     local_start = optional_int(needle.get("sstart"))
     local_end = optional_int(needle.get("send"))
     if local_start is None or local_end is None:
         raise ValueError(
             f"{blast['row_id']}: Needle subject coordinates are missing"
+        )
+
+    target_sequence = needle.get("target_sequence", "").strip()
+    if not target_sequence:
+        raise ValueError(
+            f"{blast['row_id']}: Needle target_sequence is missing"
         )
 
     result: dict[str, Any] = dict(blast)
@@ -197,12 +204,6 @@ def overlay_needle(
         local_start if origin is None else origin + local_start - 1
     )
     target_end = local_end if origin is None else origin + local_end - 1
-
-    old_start = optional_int(blast.get("target_start"))
-    old_end = optional_int(blast.get("target_end"))
-    coordinates_changed = (
-        old_start != target_start or old_end != target_end
-    )
 
     result.update(
         {
@@ -216,14 +217,10 @@ def overlay_needle(
             "target_bitscore": needle.get("score", ""),
             "target_coverage": needle.get("qcov", ""),
             "target_btop": needle.get("btop", ""),
+            "target_sequence": target_sequence,
             "tool": "needle",
         }
     )
-
-    # The minimal Needle table has no subject sequence. A BLAST-derived
-    # sequence is valid only when the reported placement did not change.
-    if coordinates_changed:
-        result["target_sequence"] = ""
 
     result["verdict"] = call_verdict(
         pident=optional_float(result["target_pident"]),
@@ -233,7 +230,7 @@ def overlay_needle(
         min_pident=min_pident,
         min_cov=min_cov,
     )
-    return result, coordinates_changed
+    return result
 
 
 def write_output(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -269,7 +266,8 @@ def main() -> int:
 
     blast_ids = {row["row_id"] for row in blast_rows}
     unknown = sorted(
-        row["row_id"] for row in needle_rows
+        row["row_id"]
+        for row in needle_rows
         if row["row_id"] not in blast_ids
     )
     if unknown:
@@ -281,7 +279,6 @@ def main() -> int:
 
     needle_by_id = {row["row_id"]: row for row in needle_rows}
     combined: list[dict[str, Any]] = []
-    cleared_sequences = 0
 
     try:
         for blast_row in blast_rows:
@@ -290,14 +287,14 @@ def main() -> int:
                 combined.append(blast_row)
                 continue
 
-            updated, coordinates_changed = overlay_needle(
-                blast_row,
-                needle_row,
-                args.min_pident,
-                args.min_cov,
+            combined.append(
+                overlay_needle(
+                    blast_row,
+                    needle_row,
+                    args.min_pident,
+                    args.min_cov,
+                )
             )
-            combined.append(updated)
-            cleared_sequences += int(coordinates_changed)
     except ValueError as error:
         eprint(f"ERROR: {error}")
         return 2
@@ -314,11 +311,6 @@ def main() -> int:
     eprint(
         f"Final tools: blastn={blast_count}, needle={needle_count}."
     )
-    if cleared_sequences:
-        eprint(
-            f"Cleared {cleared_sequences} stale BLAST target_sequence "
-            "values because Needle changed the placement."
-        )
     eprint(f"Final summary: {args.output}")
     return 0
 

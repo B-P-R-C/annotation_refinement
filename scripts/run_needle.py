@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-__version__ = "0.5.0"
+__version__ = "0.0.2"
 
 REQUIRED_INPUT_FIELDS = {
     "row_id",
@@ -40,6 +40,7 @@ PARSED_FIELDS = [
     "qend",
     "sstart",
     "send",
+    "target_sequence",
     "matches",
     "gaps",
     "insertions",
@@ -337,6 +338,11 @@ def analyse_alignment(section: AlignmentSection) -> dict[str, Any]:
 
     qstart, qend = min(query_positions), max(query_positions)
     sstart, send = min(subject_positions), max(subject_positions)
+    target_sequence = "".join(
+        base
+        for base in subject[first_column : last_column + 1]
+        if base != "-"
+    )
     matches = mismatches = insertion_bases = deletion_bases = 0
     gap_openings = 0
     differences: list[str] = []
@@ -483,6 +489,7 @@ def analyse_alignment(section: AlignmentSection) -> dict[str, Any]:
         "qend": qend,
         "sstart": sstart,
         "send": send,
+        "target_sequence": target_sequence,
         "matches": matches,
         "gaps": insertion_bases + deletion_bases,
         "insertions": insertion_bases,
