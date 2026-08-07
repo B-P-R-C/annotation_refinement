@@ -327,6 +327,12 @@ def normalize_decision_sample_series(series):
     hg00097_hap1_chm13_0_chr14
     -> hg00097_hap1
 
+    HG00097_hap1_hprc_r2_v1.0.1
+    -> hg00097_hap1
+
+    GCA_000001405.15_GRCh38_no_alt_analysis_set.PanSN
+    -> gca_000001405.15_grch38_no_alt_analysis_set
+
     hg01433_pat_nc_000007_14
     -> hg01433_pat
 
@@ -338,11 +344,23 @@ def normalize_decision_sample_series(series):
     # Keep only the first whitespace-separated token.
     text = text.str.split().str[0]
 
+    # Match the Excel normalization for PanSN sample names.
+    text = text.str.replace(r"\.pansn$", "", regex=True, case=False)
+
     # Remove known suffixes.
     text = text.str.replace(r"_ref.*$", "", regex=True, case=False)
     text = text.str.replace(r"_chm13.*$", "", regex=True, case=False)
     text = text.str.replace(r"_chm.*$", "", regex=True, case=False)
     text = text.str.replace(r"_nc.*$", "", regex=True, case=False)
+
+    # Match the Excel normalization for haplotype sample names whose
+    # source/version suffix is not one of the known suffixes above.
+    text = text.str.replace(
+        r"^(.+?_(?:hap[12]|mat|pat))(?:_|$).*$",
+        r"\1",
+        regex=True,
+        case=False,
+    )
 
     # Convert dot-separated mat/pat suffixes to underscore style.
     text = text.str.replace(
