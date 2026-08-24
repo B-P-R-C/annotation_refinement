@@ -1,8 +1,12 @@
 references:
-  Reference_name:
+  Reference_name: #fill in name of reference
     reference_path: "/path/to/references"
-    sample_fasta_path: "/path/to/fasta"
-    sample_bed_path: "/path/to/BED"
-    excel_input: "/path/to/vdj_insight_excel_report.xlsx"
+    vdj_insights_path: "/path/to/VDJ-Insights/results"
+    constant_library: "/path/to/constant-regions/library.fasta"
+    species: "Macaca mulatta"
+    receptor_type: "TR" # or IG
+    sample_fasta_path: "/path/to/sample/region/fasta/files"
+    sample_bed_path: "/path/to/sample/BED/files"
+    excel_input: "/path/to/VDJ-Insights/annotation/annotation_report_all.xlsx"
 
 

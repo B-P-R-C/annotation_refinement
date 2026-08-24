@@ -1,6 +1,7 @@
 # Barcode similarity
-# Ver 0.0.19
+# Ver 0.0.20
 # Giang Le
+# Susan Ott
 
 #!/usr/bin/env python3
 
@@ -32,6 +33,9 @@ def read_bed_records(bed_path: str):
                 "end": int(end),
                 "name": name,
             })
+
+    # Sort coordinates - to retreive the correct order.
+    records.sort(key=lambda r: (r["contig"], r["start"], r["end"]))
 
     return records
 
@@ -147,7 +151,14 @@ def build_alignment_dataframe(ref_records, sample_records):
             for k in range(n):
                 ri = i1 + k
                 sj = j1 + k
-                rows.append(make_row(pair_status(ri, sj, "REPLACE"), "replace", ri, sj))
+                # Only pair a ref/sample element as a genuine "replace" when they are related -> same name or gene family.
+                # Two elements simply landing at the same position inside a replace block are not necessarily related.
+                status = pair_status(ri, sj, None)
+                if status is not None:
+                    rows.append(make_row(status, "replace", ri, sj))
+                else:
+                    rows.append(make_row("MISSING_IN_SAMPLE", "replace->delete", ri, None))
+                    rows.append(make_row("MISSING_IN_REF", "replace->insert", None, sj))
 
             for ri in range(i1 + n, i2):
                 rows.append(make_row("MISSING_IN_SAMPLE", "replace->delete", ri, None))

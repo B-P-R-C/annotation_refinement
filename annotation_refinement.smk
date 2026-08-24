@@ -1,13 +1,14 @@
 # --------------------------------------------------------------------
 # Annotation refinement
 # By Giang Le
-# ver 0.0.2
+# Verified by Susan Ott
+# ver 0.0.3
 # --------------------------------------------------------------------
 
 import re
 import pandas as pd
 from pathlib import Path
-from snakemake.io import expand
+from snakemake.io import expand, temp
 
 
 # --------------------------------------------------------------------
@@ -20,6 +21,28 @@ RUNS = config["references"]
 
 if not RUNS:
     raise ValueError("config.yaml must define at least one entry under 'references'")
+
+REQUIRED_RUN_FIELDS = {
+    "reference_path",
+    "sample_fasta_path",
+    "sample_bed_path",
+    "excel_input",
+    "vdj_insights_path",
+}
+
+for ref_name, run_config in RUNS.items():
+    missing = sorted(REQUIRED_RUN_FIELDS - set(run_config))
+    if missing:
+        raise ValueError(
+            f"Reference {ref_name!r} is missing required config field(s): "
+            + ", ".join(missing)
+        )
+    receptor_type = run_config.get("receptor_type", "TR")
+    if receptor_type not in {"TR", "IG"}:
+        raise ValueError(
+            f"Reference {ref_name!r} has invalid receptor_type {receptor_type!r}; "
+            "expected 'TR' or 'IG'"
+        )
 
 REFS = sorted(RUNS)
 
@@ -413,7 +436,7 @@ rule all:
             region=[region for ref, region in REF_REGION_PAIRS],
         ),
         expand(
-            "results/validate/{ref}_annotation_report_all.xlsx",
+            "results/validate/{ref}_annotation_report_all_refined.xlsx",
             ref=REFS,
         )
 
@@ -583,11 +606,65 @@ rule writing_excel:
         decision=rules.combine_discripency_summares.output,
         excel=reference_excel,
     output:
-        "results/validate/{ref}_annotation_report_all.xlsx"
+        temp("results/validate/{ref}_annotation_report_all.xlsx")
     shell:
         """
         python scripts/apply_decisions_excel.py \
             --decision-summary {input.decision} \
             --input-excel {input.excel} \
             --output-excel {output}
+        """
+
+
+rule enrich_vdj_insights:
+    """Recalculate VDJ-Insights-derived fields on the refined report."""
+    input:
+        report="results/validate/{ref}_annotation_report_all_named.xlsx"
+    output:
+        "results/validate/{ref}_annotation_report_all_refined.xlsx"
+    params:
+        vdj_output=lambda wc: RUNS[wc.ref]["vdj_insights_path"],
+        species=lambda wc: RUNS[wc.ref].get("species", "Homo sapiens"),
+        receptor_type=lambda wc: RUNS[wc.ref].get("receptor_type", "TR"),
+        vdj_source="VDJ-Insights",
+    threads: 4
+    conda:
+        "VDJ-Insights/vdj_insights/envs/vdj-insights_env.yaml"
+    shell:
+        """
+        python scripts/enrich_vdj_insights.py \
+            --input {input.report} \
+            --vdj-output {params.vdj_output} \
+            --vdj-source {params.vdj_source} \
+            --output {output} \
+            --species '{params.species}' \
+            --receptor-type {params.receptor_type} \
+            --threads {threads}
+        """
+
+
+rule apply_naming_logic:
+    """Reproduce the notebook's library naming for newly added BLAST rows."""
+    input:
+        report=rules.writing_excel.output
+    output:
+        temp("results/validate/{ref}_annotation_report_all_named.xlsx")
+    params:
+        library=lambda wc: str(Path(RUNS[wc.ref]["vdj_insights_path"]) / "library" / "library.fasta"),
+        constant_library=lambda wc: RUNS[wc.ref].get("constant_library", ""),
+        constant_library_arg=lambda wc: (
+            f"--constant-library {RUNS[wc.ref]['constant_library']}"
+            if RUNS[wc.ref].get("constant_library") else ""
+        ),
+        original=reference_excel,
+    conda:
+        "envs/compare.yaml"
+    shell:
+        """
+        python scripts/apply_naming_logic.py \
+            --input {input.report} \
+            --original {params.original} \
+            --library {params.library} \
+            {params.constant_library_arg} \
+            --output {output}
         """

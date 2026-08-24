@@ -1,6 +1,6 @@
 # Group analysis
-# Ver 0.0.14
-# By: Giang Le
+# Ver 0.0.15
+# Giang Le
 # BPRC
 
 #!/usr/bin/env python3
@@ -483,8 +483,9 @@ def main() -> int:
     if args.no_replace_tag:
         allowed_classes.remove("replace")
 
+    combined_df["diff_class"] = combined_df["diff_tag"].map(classify_diff_tag)
     filtered_df = combined_df.loc[
-        combined_df["diff_tag"].isin(allowed_classes)
+        combined_df["diff_class"].isin(allowed_classes)
     ].copy()
 
     if filtered_df.empty:
@@ -620,12 +621,14 @@ def main() -> int:
 
 #    print (stats_df.to_string())
 
+    output_df = filtered_df.drop(columns=["diff_class"], errors="ignore")
+
     if args.output == "-":
-        filtered_df.to_csv(sys.stdout, sep="\t", index=False)
+        output_df.to_csv(sys.stdout, sep="\t", index=False)
     else:
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        filtered_df.to_csv(output_path, sep="\t", index=False)
+        output_df.to_csv(output_path, sep="\t", index=False)
 
     return 0
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# ver 0.0.8
+# ver 0.0.9
 # Giang Le
+# Susan Ott
 
 
 import argparse
@@ -56,6 +57,7 @@ EXCEL_POPULATION_COL = "Population"
 EXCEL_COPY_FROM_EXISTING_SAMPLE_COLS = [
     EXCEL_CONTIG_COL,
     EXCEL_EXTRACTION_STATUS_COL,
+    EXCEL_PATH_COL,
     EXCEL_POPULATION_COL,
 ]
 
@@ -667,7 +669,7 @@ def choose_excel_sample_name(excel_df, sample_key):
     return sample_key
 
 
-def copy_existing_sample_values(excel_source_df, sample_key, new_row, columns_to_copy):
+def copy_existing_sample_values(excel_source_df, sample_key, region, new_row, columns_to_copy):
     """
     Copy selected sample-level values from an existing Excel row
     with the same normalized sample key.
@@ -684,7 +686,7 @@ def copy_existing_sample_values(excel_source_df, sample_key, new_row, columns_to
     if "__sample_key" not in excel_source_df.columns:
         return new_row
 
-    mask = excel_source_df["__sample_key"] == sample_key
+    mask = ((excel_source_df["__sample_key"] == sample_key) & (excel_source_df["Region"] == region))
 
     if not mask.any():
         return new_row
@@ -723,6 +725,38 @@ def infer_status_from_identity(identity_value):
         return "Novel"
 
     return ""
+
+
+def infer_strand_from_existing_region(excel_source_df, sample_key, region):
+    """Infer added-row strand from existing sample-region annotations.
+
+    BLAST hit direction is an alignment property, not necessarily the strand
+    convention used by the sample annotation. For new rows, prefer the
+    dominant existing Excel Strand for the same normalized sample and region.
+    """
+    required = {"__sample_key", EXCEL_REGION_COL, EXCEL_STRAND_COL}
+    if not required.issubset(excel_source_df.columns):
+        return ""
+
+    mask = (
+        (excel_source_df["__sample_key"] == sample_key)
+        & (excel_source_df[EXCEL_REGION_COL] == region)
+    )
+    strands = (
+        excel_source_df.loc[mask, EXCEL_STRAND_COL]
+        .astype(str)
+        .str.strip()
+    )
+    strands = strands[strands.isin(["+", "-"])]
+
+    if strands.empty:
+        return ""
+
+    counts = strands.value_counts()
+    if len(counts) > 1 and counts.iloc[0] == counts.iloc[1]:
+        return ""
+
+    return counts.index[0]
 
 
 def get_gene_mask(excel_df, gene):
@@ -792,7 +826,7 @@ def make_clean_excel_row(excel_df, excel_source_df, decision_row, start, end):
 
     new_row = copy_existing_sample_values(
         excel_source_df=excel_source_df,
-        sample_key=sample_key,
+        sample_key=sample_key, region=region,
         new_row=new_row,
         columns_to_copy=EXCEL_COPY_FROM_EXISTING_SAMPLE_COLS,
     )
@@ -804,7 +838,8 @@ def make_clean_excel_row(excel_df, excel_source_df, decision_row, start, end):
         new_row[EXCEL_SEGMENT_COL] = infer_segment_from_gene(gene)
 
     if EXCEL_STRAND_COL in excel_df.columns:
-        new_row[EXCEL_STRAND_COL] = decision_row.get("strand", "")
+        new_row[EXCEL_STRAND_COL] = (infer_strand_from_existing_region(excel_source_df, sample_key, region)
+            or decision_row.get("strand", ""))
 
     if EXCEL_TARGET_NAME_COL in excel_df.columns:
         new_row[EXCEL_TARGET_NAME_COL] = gene

@@ -31,12 +31,25 @@ Multiple reference entries may be supplied. Each entry has its own reference, sa
 
 ### Configuration fields
 
-| Field | Description |
-|---|---|
-| `reference_path` | Directory containing reference FASTA and BED files. |
-| `sample_fasta_path` | Directory containing VDJ-Insight extracted-region FASTA files. |
-| `sample_bed_path` | Directory containing the matching extracted-region BED files. |
-| `excel_input` | VDJ-Insight Excel annotation report to refine. The first worksheet is used. |
+| Field               | Description                                                                                                                                  |
+|---------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| `reference_path`    | Directory containing reference FASTA and BED files.                                                                                          |
+| `sample_fasta_path` | Directory containing VDJ-Insight extracted-region FASTA files.                                                                               |
+| `sample_bed_path`   | Directory containing the matching extracted-region BED files.                                                                                |
+| `excel_input`       | VDJ-Insight Excel annotation report to refine. The first worksheet is used.                                                                  |
+| `vdj_insights_path` | Existing VDJ-Insights run directory used for enrichment.                                                                                     |
+| `species`           | Species name used by the VDJ-Insights functionality and CDR modules.                                                                         |
+| `receptor_type`     | VDJ-Insights receptor type: `TR` or `IG`.                                                                                                    |
+| `constant_library`  | Optional IMGT constant-region FASTA containing exon records. Including `EX1` within the C-region names to show which exons are reperesented. |
+
+If `library/library_constant.fasta` exists below `vdj_insights_path`, constant
+segments (`Segment == C`) are matched against exon-spliced IMGT constant
+alleles. The report includes `Target constant merged sequence` and
+`Library constant merged sequence`, containing the merged exon sequences used
+for the comparison. All exon rows belonging to one constant part receive the
+same resolved allele name. If an expected exon is absent, the target merged
+sequence contains a marker such as `[EX2_missing]`; this marker does not enter
+the nucleotide alignment calculations.
 
 ## Input naming and validation
 
@@ -81,7 +94,9 @@ Only regions present in both the sample and reference inputs are processed.
 
 ## Run the workflow
 
-Run all configured references from the repository directory:
+Run all configured references from the repository directory. The Snakefile
+uses `config/config.yaml` by default; use `--configfile` to select another
+configuration:
 
 ```bash
 snakemake --snakefile annotation_refinement.smk \
@@ -134,8 +149,15 @@ results/
     │   ├── <grouped-case>.fa
     │   └── <grouped-case>.bed
     ├── <reference>_final_decision_summary.tsv
-    └── <reference>_annotation_report_all.xlsx
+    └── <reference>_annotation_report_all_refined.xlsx
 ```
+
+The final `_refined.xlsx` workbook contains the refined updated report,
+followed by added and removed annotation sheets. It does not copy the original
+report as a separate worksheet. The refined sheets contain the notebook's
+library-based naming and alignment statistics as well as
+functionality, leader/L-PART, RSS, and CDR1/CDR2 fields. The original
+VDJ-Insights run and the non-enriched refined workbook are not modified.
 
 Key outputs are:
 
@@ -180,3 +202,16 @@ config/config.yaml          Configuration template
 envs/                       Conda environments used by rules
 scripts/                    Comparison, alignment, grouping, and update tools
 ```
+
+## Developer checks
+
+The naming logic has regression tests for reverse-complement handling,
+negative-strand constant exons, and alignment metrics. Run them from the
+repository directory with:
+
+```bash
+pytest -q tests
+```
+
+The workflow also validates required configuration fields and the receptor
+type before discovering input files.

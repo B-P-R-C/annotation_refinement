@@ -1,4 +1,7 @@
 """Run BLASTN and emit both BLAST summaries and Needle candidates."""
+# ver 0.0.2
+# Giang Le
+# Susan Ott
 
 from __future__ import annotations
 
@@ -23,7 +26,8 @@ DEFAULT_OUTFMT = (
 CATEGORIES = ("REF", "SAMPLE")
 BlastRow = List[str]
 BlastGroups = Dict[Tuple[str, str], List[BlastRow]]
-BedCoordinates = Dict[Tuple[str, str], Tuple[int, int]]
+# NOTE: a segment key is not always unique.
+BedCoordinates = Dict[Tuple[str, str], List[Tuple[int, int]]]
 
 SUMMARY_HEADER = [
     "sample",
@@ -88,6 +92,7 @@ class EventRow:
     diff_tag: str
     sample: str = ""
     ref: str = ""
+    ref_coord: str = ""
     region: str = ""
     gene: str = ""
     gene_event: str = ""
@@ -370,8 +375,11 @@ def read_bed_coords(bed_path: Path) -> BedCoordinates:
     4-column BED:
       seqid start end gene
 
-    Returns dict[(category, gene)] = (expected_start_blast, expected_end_blast)
-    where BLAST coords are 1-based inclusive.
+    Returns dict[(category, gene)] = [(expected_start_blast, expected_end_blast), ...]
+    where BLAST coords are 1-based inclusive. A list is used because the same
+    gene name can legitimately appear more than once in a case's BED slice
+    (duplicated cassette copies, or a multi-exon gene whose exons share one
+    name) -- collapsing to a single value would silently discard one of them.
     """
     coords: BedCoordinates = {}
 
@@ -395,7 +403,7 @@ def read_bed_coords(bed_path: Path) -> BedCoordinates:
             if start0 is None or end0 is None:
                 continue
 
-            coords[(cat, gene)] = (start0 + 1, end0)
+            coords.setdefault((cat, gene), []).append((start0 + 1, end0))
 
     return coords
 
@@ -500,9 +508,18 @@ def _slice_subject_sequence(
     return sseqid, sstart, send, strand, seq
 
 
+def coord_from_qseqid(qseqid: str) -> Optional[str]:
+    """Extract the trailing 'contig:start-end' coordinate segment a
+    REF_DIFF/SAMPLE_DIFF query header was written with (see
+    write_records_to_fasta in barcode_similarity.py)."""
+    parts = qseqid.split("|")
+    return parts[-1] if len(parts) >= 3 else None
+
+
 def check_blastn_results(
     gene_event: Optional[str],
     blastn_result: BlastGroups,
+    expected_coord: Optional[str] = None,
 ) -> Tuple[List[BlastRow], List[BlastRow]]:
     if not gene_event:
         return [], []
@@ -512,6 +529,16 @@ def check_blastn_results(
     matching_qseqids = {q for q in all_qseqids if gene_from_qseqid(q) == gene_event}
     if not matching_qseqids:
         matching_qseqids = {q for q in all_qseqids if gene_event in q}
+
+    # The same gene name can legitimately label more than one query within a
+    # single sample. When that happens, name-only matching above
+    # pools BLAST hits from unrelated genomic loci together.
+    if expected_coord and len(matching_qseqids) > 1:
+        narrowed = {
+            q for q in matching_qseqids if coord_from_qseqid(q) == expected_coord
+        }
+        if narrowed:
+            matching_qseqids = narrowed
 
     matched_entries = {
         (qseqid, cat): rows
@@ -550,25 +577,29 @@ def sanity_check_expected_bed(
     out: Dict[str, List[BlastRow]] = {}
 
     for cat in cats_to_check:
-        expected_coord = bed_expected.get((cat, gene_event))
-        if not expected_coord:
+        expected_coords = bed_expected.get((cat, gene_event)) or []
+        if not expected_coords:
             print(f"WARNING: expected BED missing for ({cat}, {gene_event})")
             out[cat] = []
             continue
 
-        exp_iv = _norm_interval(expected_coord[0], expected_coord[1])
+        # gene_event isn't always a unique key (duplicated cassette copies /
+        # multi-exon genes can share a name), so bed_expected may hold more
+        # than one candidate interval for it. A hit is accepted if it matches
+        # ANY of them.
+        exp_ivs = [_norm_interval(c[0], c[1]) for c in expected_coords]
         hits = ref_hits if cat == "REF" else sample_hits
 
         matched = []
         for row in hits:
             row_iv = _row_s_interval(row)
-            if row_iv is not None and row_iv == exp_iv:
+            if row_iv is not None and row_iv in exp_ivs:
                 matched.append(row)
 
         if not matched:
             print(
                 f"WARNING: Sanity coord NOT found in BLAST hits for ({cat}, {gene_event}). "
-                f"Expected {exp_iv}, hits_checked={len(hits)}"
+                f"Expected one of {exp_ivs}, hits_checked={len(hits)}"
             )
 
         out[cat] = matched
@@ -594,14 +625,16 @@ def extract_opposite_hits_near_sanity(
 
     opposite_hits = sample_hits if opposite_cat == "SAMPLE" else ref_hits
 
-    exp = bed_expected.get((present_cat, gene_event))
-    exp_iv = _norm_interval(exp[0], exp[1]) if exp else None
+    # gene_event may map to more than one candidate interval (duplicated
+    # -- accept a match against any of them.
+    exp_candidates = bed_expected.get((present_cat, gene_event)) or []
+    exp_ivs = [_norm_interval(c[0], c[1]) for c in exp_candidates]
 
     sanity_rows = sanity_matches.get(present_cat, [])
     sanity_best = _best_row(sanity_rows)
 
     if sanity_best is None:
-        if exp_iv is None:
+        if not exp_ivs:
             print(
                 f"WARNING: expected BED missing for ({present_cat}, {gene_event}); "
                 f"cannot sanity-check anchor."
@@ -609,16 +642,16 @@ def extract_opposite_hits_near_sanity(
         else:
             print(
                 f"WARNING: anchor coord not found in BLAST for ({present_cat}, {gene_event}) "
-                f"at expected {exp_iv}; returning best opposite hit overall."
+                f"at expected one of {exp_ivs}; returning best opposite hit overall."
             )
         return False, _best_row(opposite_hits)
 
     anchor_iv = _row_s_interval(sanity_best)
-    sanity_same = exp_iv is not None and anchor_iv == exp_iv
+    sanity_same = anchor_iv is not None and anchor_iv in exp_ivs
     if not sanity_same:
         print(
             f"WARNING: sanity coord != expected for ({present_cat}, {gene_event}). "
-            f"Expected {exp_iv}, sanity {anchor_iv}"
+            f"Expected one of {exp_ivs}, sanity {anchor_iv}"
         )
 
     a0, a1 = anchor_iv
@@ -699,8 +732,11 @@ def evaluate_gene_event_branch(
     op_tag: str,
     blastn_result: BlastGroups,
     bed_expected: BedCoordinates,
+    expected_coord: Optional[str] = None,
 ) -> BranchResult:
-    ref_hits, sample_hits = check_blastn_results(gene_event, blastn_result)
+    ref_hits, sample_hits = check_blastn_results(
+        gene_event, blastn_result, expected_coord=expected_coord
+    )
 
     sanity = sanity_check_expected_bed(
         gene_event=gene_event,
@@ -755,12 +791,16 @@ def best_hit_for_gene_event(
     op_tag: str,
     blastn_result: BlastGroups,
     bed_expected: BedCoordinates,
+    expected_coord: Optional[str] = None,
 ) -> Tuple[bool, Optional[BlastRow], Dict[str, List[BlastRow]]]:
     if op_tag == "replace":
         ref_gene, sample_gene, warnings = infer_ref_sample_genes_for_replace(
             gene_event, bed_expected
         )
 
+        # "replace" events aren't disambiguated by expected_coord here since
+        # it refers to a single side (ref or sample) and the gene names
+        # differ on each side already; leave both branches name-scoped.
         ref_branch = evaluate_gene_event_branch(
             gene_event=ref_gene,
             op_tag="delete",
@@ -791,6 +831,7 @@ def best_hit_for_gene_event(
         op_tag=normalized_op_tag,
         blastn_result=blastn_result,
         bed_expected=bed_expected,
+        expected_coord=expected_coord,
     )
     return result.ref_confirm, result.best_hit, result.sanity
 
@@ -1010,6 +1051,7 @@ def main() -> int:
             "sample", "ref", "region", "case_id", "diff_tag",
             "targeted_region_path", "target_genes_path",
             "ref_samp_original_bed_path", "sample_gene_coord",
+            "ref_gene_coord",
         }
         missing = required - set(reader.fieldnames)
         if missing:
@@ -1025,6 +1067,7 @@ def main() -> int:
                 diff_tag=_cell(row, "diff_tag"),
                 sample=_cell(row, "sample"),
                 ref=_cell(row, "ref"),
+                ref_coord=_cell(row, "ref_gene_coord"),
                 region=_cell(row, "region"),
                 gene=_cell(row, "gene"),
                 gene_event=_cell(row, "gene_event"),
@@ -1084,8 +1127,19 @@ def main() -> int:
         case_class = case_class_from_events(group.events)
 
         for event in group.events:
+            # Disambiguate same-named genes within one case using the exact coordinate this specific event refers
+            # to, when we know it.
+            if event.diff_tag in ("insert", "replace>insert"):
+                event_expected_coord = event.target_gene_coord
+            else:
+                event_expected_coord = event.ref_coord
+
             _, best_hit, sanity = best_hit_for_gene_event(
-                event.gene_event, event.diff_tag, blastn_result, bed_expected
+                event.gene_event,
+                event.diff_tag,
+                blastn_result,
+                bed_expected,
+                expected_coord=event_expected_coord,
             )
             values = build_summary_row(
                 sample=event.sample or case_label,
