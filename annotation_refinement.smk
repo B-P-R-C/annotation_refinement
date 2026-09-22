@@ -435,6 +435,10 @@ rule all:
             ref=[ref for ref, region in REF_REGION_PAIRS],
             region=[region for ref, region in REF_REGION_PAIRS],
         ),
+#        expand(
+#            "results/validate/{ref}_annotation_report_all_named.xlsx",
+#            ref=REFS,
+#        )
         expand(
             "results/validate/{ref}_annotation_report_all_refined.xlsx",
             ref=REFS,
@@ -557,6 +561,7 @@ rule combine_alignment_results:
     input:
         blast=rules.blastn_subjects.output.blast,
         needle=rules.needle_fallback.output,
+        candidates=rules.differences_vs_ref.output,
     output:
         (
             "results/analysis/{ref}_{region}/"
@@ -567,6 +572,7 @@ rule combine_alignment_results:
         python scripts/combine_alignment_results.py \
             --blast {input.blast} \
             --needle {input.needle} \
+            --cases-summary {input.candidates} \
             --output {output}
         """
 
@@ -587,7 +593,6 @@ rule solving_discripencies:
             -o {output} \
             {input}
         """
-
 
 
 rule combine_discripency_summares:
@@ -616,6 +621,35 @@ rule writing_excel:
         """
 
 
+rule apply_naming_logic:
+    """Reproduce the notebook's library naming for newly added BLAST rows."""
+    input:
+        report=rules.writing_excel.output
+    output:
+        "results/validate/{ref}_annotation_report_all_named.xlsx"
+    params:
+        library=lambda wc: str(Path(RUNS[wc.ref]["vdj_insights_path"]) / "library" / "library.fasta"),
+        constant_library=lambda wc: RUNS[wc.ref].get("constant_library", ""),
+        constant_library_arg=lambda wc: (
+            f"--constant-library {RUNS[wc.ref]['constant_library']}"
+            if RUNS[wc.ref].get("constant_library") else ""
+        ),
+        original=reference_excel,
+    conda:
+        "envs/compare.yaml"
+    shell:
+        """
+        echo {params.library}
+        python scripts/apply_naming_logic.py \
+            --input {input.report} \
+            --original {params.original} \
+            --library {params.library} \
+            {params.constant_library_arg} \
+            --output {output}
+        """
+
+
+
 rule enrich_vdj_insights:
     """Recalculate VDJ-Insights-derived fields on the refined report."""
     input:
@@ -639,32 +673,8 @@ rule enrich_vdj_insights:
             --output {output} \
             --species '{params.species}' \
             --receptor-type {params.receptor_type} \
+            --config "/mnt/CGR_Analyse/HPRC_TCR_Manuscript/VDJ-Insights-results/Macaque_TCR_27-07/tmp/config/config.yaml" \
             --threads {threads}
         """
 
 
-rule apply_naming_logic:
-    """Reproduce the notebook's library naming for newly added BLAST rows."""
-    input:
-        report=rules.writing_excel.output
-    output:
-        temp("results/validate/{ref}_annotation_report_all_named.xlsx")
-    params:
-        library=lambda wc: str(Path(RUNS[wc.ref]["vdj_insights_path"]) / "library" / "library.fasta"),
-        constant_library=lambda wc: RUNS[wc.ref].get("constant_library", ""),
-        constant_library_arg=lambda wc: (
-            f"--constant-library {RUNS[wc.ref]['constant_library']}"
-            if RUNS[wc.ref].get("constant_library") else ""
-        ),
-        original=reference_excel,
-    conda:
-        "envs/compare.yaml"
-    shell:
-        """
-        python scripts/apply_naming_logic.py \
-            --input {input.report} \
-            --original {params.original} \
-            --library {params.library} \
-            {params.constant_library_arg} \
-            --output {output}
-        """

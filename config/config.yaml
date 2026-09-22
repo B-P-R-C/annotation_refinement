@@ -1,12 +1,12 @@
 references:
-  Reference_name: #fill in name of reference
+  GCF_009914755.1:
     reference_path: "/path/to/references"
     vdj_insights_path: "/path/to/VDJ-Insights/results"
+    vdj_insights_config: "/path/to/VDJ-Insights/tmp/config.yaml"
     constant_library: "/path/to/constant-regions/library.fasta"
-    species: "Macaca mulatta"
+    species: "Species of subject"
     receptor_type: "TR" # or IG
     sample_fasta_path: "/path/to/sample/region/fasta/files"
-    sample_bed_path: "/path/to/sample/BED/files"
+    sample_bed_path: "/path/to/sample/region/BED/files"
     excel_input: "/path/to/VDJ-Insights/annotation/annotation_report_all.xlsx"
-
-
+    

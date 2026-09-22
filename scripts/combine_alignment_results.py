@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-__version__ = "0.0.2"
+__version__ = "0.0.3"
 
 SUMMARY_HEADER = [
     "sample",
@@ -47,9 +47,11 @@ SUMMARY_HEADER = [
     "verdict",
     "ref_sequence",
     "target_sequence",
+    "fasta_path",
 ]
 
-BLAST_REQUIRED = {"row_id", *SUMMARY_HEADER}
+BLAST_REQUIRED = {"row_id", *[col for col in SUMMARY_HEADER if col != "fasta_path"]}
+
 NEEDLE_REQUIRED = {
     "row_id",
     "qseqid",
@@ -63,6 +65,15 @@ NEEDLE_REQUIRED = {
     "btop",
     "score",
 }
+
+CASES_REQUIRED = {
+    "sample",
+    "ref",
+    "region",
+    "gene_event",
+    "fasta_path",
+}
+
 COORDINATE_RE = re.compile(r"(?::|^)(\d+)-(\d+)$")
 
 
@@ -71,21 +82,42 @@ def percentage(value: str) -> float:
         number = float(value)
     except ValueError as error:
         raise argparse.ArgumentTypeError("must be a number") from error
+
     if not 0.0 <= number <= 100.0:
         raise argparse.ArgumentTypeError("must be between 0 and 100")
+
     return number
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Keep every BLAST summary row and overlay matching minimal "
-            "run_needle.py results by row_id."
+            "Keep every BLAST summary row, overlay matching minimal "
+            "run_needle.py results by row_id, and transfer fasta_path "
+            "from barcode_similarity cases_summary.tsv."
         )
     )
-    parser.add_argument("--blast", required=True, help="BLAST result TSV.")
-    parser.add_argument("--needle", required=True, help="Needle join TSV.")
-    parser.add_argument("--output", required=True, help="Final summary TSV.")
+
+    parser.add_argument(
+        "--blast",
+        required=True,
+        help="BLAST result TSV.",
+    )
+    parser.add_argument(
+        "--needle",
+        required=True,
+        help="Needle join TSV.",
+    )
+    parser.add_argument(
+        "--cases-summary",
+        required=True,
+        help="cases_summary.tsv produced by barcode_similarity.py.",
+    )
+    parser.add_argument(
+        "--output",
+        required=True,
+        help="Final summary TSV.",
+    )
     parser.add_argument(
         "--min-pident",
         type=percentage,
@@ -98,6 +130,7 @@ def parse_args() -> argparse.Namespace:
         default=90.0,
         help="Minimum query coverage for an accepted call (default: 90.0).",
     )
+
     return parser.parse_args()
 
 
@@ -126,22 +159,81 @@ def read_rows(
 ) -> list[dict[str, str]]:
     with path.open(newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
-        missing = required - set(reader.fieldnames or [])
+
+        fieldnames = set(reader.fieldnames or [])
+        missing = required - fieldnames
+
         if reader.fieldnames is None or missing:
             raise ValueError(
                 f"{label} TSV is missing columns: "
                 + ", ".join(sorted(missing))
             )
+
         rows = list(reader)
 
     counts = Counter(row["row_id"] for row in rows)
-    duplicates = sorted(key for key, count in counts.items() if count > 1)
+    duplicates = sorted(
+        key
+        for key, count in counts.items()
+        if count > 1
+    )
+
     if duplicates:
         raise ValueError(
             f"{label} TSV contains duplicate row_id values: "
             + ", ".join(duplicates)
         )
+
     return rows
+
+
+def read_cases_summary(
+    path: Path,
+) -> dict[tuple[str, str, str, str], str]:
+    """
+    Read barcode_similarity cases_summary.tsv and create a lookup for
+    fasta_path.
+
+    Lookup key:
+        sample, ref, region, gene_event
+    """
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+
+        fieldnames = set(reader.fieldnames or [])
+        missing = CASES_REQUIRED - fieldnames
+
+        if reader.fieldnames is None or missing:
+            raise ValueError(
+                "Cases summary TSV is missing columns: "
+                + ", ".join(sorted(missing))
+            )
+
+        lookup: dict[tuple[str, str, str, str], str] = {}
+
+        for row in reader:
+            key = (
+                row.get("sample", "").strip(),
+                row.get("ref", "").strip(),
+                row.get("region", "").strip(),
+                row.get("gene_event", "").strip(),
+            )
+
+            fasta_path = row.get("fasta_path", "").strip()
+
+            if key in lookup:
+                previous = lookup[key]
+
+                if previous != fasta_path:
+                    raise ValueError(
+                        "Cases summary contains conflicting fasta_path "
+                        f"values for key {key}: "
+                        f"{previous!r} versus {fasta_path!r}"
+                    )
+
+            lookup[key] = fasta_path
+
+    return lookup
 
 
 def coordinate_origin(seqid: str) -> Optional[int]:
@@ -173,8 +265,10 @@ def call_verdict(
         and abs(coverage - 100.0) < 1e-6
     ):
         return "IDENTICAL"
+
     if coverage < min_cov:
         return "MISSING"
+
     return "VARIANT" if pident >= min_pident else "DIVERGENT"
 
 
@@ -186,24 +280,39 @@ def overlay_needle(
 ) -> dict[str, Any]:
     local_start = optional_int(needle.get("sstart"))
     local_end = optional_int(needle.get("send"))
+
     if local_start is None or local_end is None:
         raise ValueError(
             f"{blast['row_id']}: Needle subject coordinates are missing"
         )
 
     target_sequence = needle.get("target_sequence", "").strip()
+
     if not target_sequence:
         raise ValueError(
             f"{blast['row_id']}: Needle target_sequence is missing"
         )
 
     result: dict[str, Any] = dict(blast)
-    target_id = blast.get("target_id") or needle.get("sseqid", "")
-    origin = coordinate_origin(target_id)
-    target_start = (
-        local_start if origin is None else origin + local_start - 1
+
+    target_id = (
+        blast.get("target_id")
+        or needle.get("sseqid", "")
     )
-    target_end = local_end if origin is None else origin + local_end - 1
+
+    origin = coordinate_origin(target_id)
+
+    target_start = (
+        local_start
+        if origin is None
+        else origin + local_start - 1
+    )
+
+    target_end = (
+        local_end
+        if origin is None
+        else origin + local_end - 1
+    )
 
     result.update(
         {
@@ -230,11 +339,16 @@ def overlay_needle(
         min_pident=min_pident,
         min_cov=min_cov,
     )
+
     return result
 
 
-def write_output(path: Path, rows: list[dict[str, Any]]) -> None:
+def write_output(
+    path: Path,
+    rows: list[dict[str, Any]],
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(
             handle,
@@ -243,33 +357,46 @@ def write_output(path: Path, rows: list[dict[str, Any]]) -> None:
             extrasaction="ignore",
             lineterminator="\n",
         )
+
         writer.writeheader()
         writer.writerows(rows)
 
 
 def main() -> int:
     args = parse_args()
+
     try:
         blast_rows = read_rows(
             Path(args.blast),
             BLAST_REQUIRED,
             "BLAST",
         )
+
         needle_rows = read_rows(
             Path(args.needle),
             NEEDLE_REQUIRED,
             "Needle",
         )
+
+        cases_lookup = read_cases_summary(
+            Path(args.cases_summary)
+        )
+
     except (OSError, ValueError) as error:
         eprint(f"ERROR: {error}")
         return 2
 
-    blast_ids = {row["row_id"] for row in blast_rows}
+    blast_ids = {
+        row["row_id"]
+        for row in blast_rows
+    }
+
     unknown = sorted(
         row["row_id"]
         for row in needle_rows
         if row["row_id"] not in blast_ids
     )
+
     if unknown:
         eprint(
             "ERROR: Needle row_id values absent from BLAST TSV: "
@@ -277,12 +404,35 @@ def main() -> int:
         )
         return 2
 
-    needle_by_id = {row["row_id"]: row for row in needle_rows}
+    needle_by_id = {
+        row["row_id"]: row
+        for row in needle_rows
+    }
+
     combined: list[dict[str, Any]] = []
+
+    missing_fasta_paths = 0
 
     try:
         for blast_row in blast_rows:
-            needle_row = needle_by_id.get(blast_row["row_id"])
+            cases_key = (
+                blast_row.get("sample", "").strip(),
+                blast_row.get("ref", "").strip(),
+                blast_row.get("region", "").strip(),
+                blast_row.get("gene_event", "").strip(),
+            )
+
+            fasta_path = cases_lookup.get(cases_key, "")
+
+            if not fasta_path:
+                missing_fasta_paths += 1
+
+            blast_row["fasta_path"] = fasta_path
+
+            needle_row = needle_by_id.get(
+                blast_row["row_id"]
+            )
+
             if needle_row is None:
                 combined.append(blast_row)
                 continue
@@ -295,23 +445,45 @@ def main() -> int:
                     args.min_cov,
                 )
             )
+
     except ValueError as error:
         eprint(f"ERROR: {error}")
         return 2
 
-    write_output(Path(args.output), combined)
+    write_output(
+        Path(args.output),
+        combined,
+    )
 
-    blast_count = sum(row.get("tool") == "blastn" for row in combined)
-    needle_count = sum(row.get("tool") == "needle" for row in combined)
+    blast_count = sum(
+        row.get("tool") == "blastn"
+        for row in combined
+    )
+
+    needle_count = sum(
+        row.get("tool") == "needle"
+        for row in combined
+    )
+
     eprint(
         f"BLAST rows: {len(blast_rows)}; "
         f"Needle updates: {len(needle_rows)}; "
         f"final rows: {len(combined)}."
     )
+
     eprint(
-        f"Final tools: blastn={blast_count}, needle={needle_count}."
+        f"Final tools: "
+        f"blastn={blast_count}, "
+        f"needle={needle_count}."
     )
+
+    eprint(
+        f"Rows without matching fasta_path: "
+        f"{missing_fasta_paths}."
+    )
+
     eprint(f"Final summary: {args.output}")
+
     return 0
 
 

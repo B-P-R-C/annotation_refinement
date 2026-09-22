@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-# ver 0.0.9
+# ver 0.0.20
 # Giang Le
 # Susan Ott
-
 
 import argparse
 import re
@@ -11,67 +10,62 @@ from pathlib import Path
 import pandas as pd
 
 
-# -------------------------
-# Regex
-# -------------------------
+# =============================================================================
+# Constants
+# =============================================================================
 
-TARGET_GENE_COORD_RE = re.compile(r":(\d+)-(\d+)\s*$")
-TARGET_COORDS_RE = re.compile(r":(\d+)-(\d+)@(\d+):(\d+)\s*$")
+TARGET_GENE_COORD_RE = re.compile(
+    r":(\d+)-(\d+)\s*$"
+)
+
+TARGET_COORDS_RE = re.compile(
+    r":(\d+)-(\d+)@(\d+):(\d+)\s*$"
+)
 
 
-# -------------------------
-# Excel column names
-# -------------------------
+# Excel columns
+SAMPLE_COL = "Sample"
+REGION_COL = "Region"
+SEGMENT_COL = "Segment"
+START_COL = "Start coord"
+END_COL = "End coord"
+STRAND_COL = "Strand"
 
-EXCEL_SAMPLE_COL = "Sample"
-EXCEL_REGION_COL = "Region"
-EXCEL_SEGMENT_COL = "Segment"
-EXCEL_START_COL = "Start coord"
-EXCEL_END_COL = "End coord"
-EXCEL_STRAND_COL = "Strand"
+TARGET_NAME_COL = "Target name"
+LIBRARY_NAME_COL = "Library name"
+SHORT_NAME_COL = "Short name"
 
-EXCEL_TARGET_NAME_COL = "Target name"
-EXCEL_LIBRARY_NAME_COL = "Library name"
-EXCEL_SHORT_NAME_COL = "Short name"
+TARGET_SEQUENCE_COL = "Target sequence"
+LIBRARY_SEQUENCE_COL = "Library sequence"
+IDENTITY_COL = "% identity"
 
-EXCEL_TARGET_SEQUENCE_COL = "Target sequence"
-EXCEL_LIBRARY_SEQUENCE_COL = "Library sequence"
-EXCEL_IDENTITY_COL = "% identity"
+MAPPING_COL = "Mapping tool"
+STATUS_COL = "Status"
 
-# Existing Excel column. Old rows keep their current value.
-# Newly added rows get blastn/needle from the decision summary.
-EXCEL_MAPPING_COL = "Mapping tool"
+CONTIG_COL = "Contig"
+EXTRACTION_STATUS_COL = "Extraction status"
+PATH_COL = "Path"
+POPULATION_COL = "Population"
 
-# Newly added rows get Status based on % identity:
-# 100 -> Known
-# <100 -> Novel
-EXCEL_STATUS_COL = "Status"
 
-# Sample-level columns to copy from an existing Excel row
-# with the same normalized sample key.
-EXCEL_CONTIG_COL = "Contig"
-EXCEL_EXTRACTION_STATUS_COL = "Extraction status"
-EXCEL_PATH_COL = "Path"
-EXCEL_POPULATION_COL = "Population"
-
-EXCEL_COPY_FROM_EXISTING_SAMPLE_COLS = [
-    EXCEL_CONTIG_COL,
-    EXCEL_EXTRACTION_STATUS_COL,
-    EXCEL_PATH_COL,
-    EXCEL_POPULATION_COL,
+COPY_FROM_EXISTING_SAMPLE_COLS = [
+    CONTIG_COL,
+    EXTRACTION_STATUS_COL,
+    PATH_COL,
+    POPULATION_COL,
 ]
 
-DECISION_MAPPING_TOOLS = {"blastn", "needle"}
 
+DECISION_MAPPING_TOOLS = {
+    "blastn",
+    "needle",
+}
 
-# -------------------------
-# Decision actions
-# -------------------------
 
 NO_ACTIONS = {
+    "",
     "no_action",
     "same_as_flanking",
-    "",
 }
 
 ADD_ACTIONS = {
@@ -92,34 +86,59 @@ REPLACE_ACTIONS = {
     "update_sample",
 }
 
+ACTIONABLE_ACTIONS = (
+    ADD_ACTIONS
+    | REMOVE_ACTIONS
+    | REPLACE_ACTIONS
+)
 
-# -------------------------
-# Basic IO
-# -------------------------
+
+# =============================================================================
+# IO
+# =============================================================================
 
 def read_decision_summary(path):
-    """Read TSV, CSV, or Excel decision summary."""
+    """Read TSV, CSV, XLSX, or XLS decision summary."""
+
     path = Path(path)
 
     if not path.exists():
-        raise FileNotFoundError(f"File does not exist: {path}")
+        raise FileNotFoundError(
+            f"File does not exist: {path}"
+        )
 
     suffix = path.suffix.lower()
 
-    if suffix in [".tsv", ".txt"]:
-        return pd.read_csv(path, sep="\t", dtype=str).fillna("")
+    if suffix in {".tsv", ".txt"}:
+        return pd.read_csv(
+            path,
+            sep="\t",
+            dtype=str,
+        ).fillna("")
 
     if suffix == ".csv":
-        return pd.read_csv(path, dtype=str).fillna("")
+        return pd.read_csv(
+            path,
+            dtype=str,
+        ).fillna("")
 
-    if suffix in [".xlsx", ".xls"]:
-        return pd.read_excel(path, dtype=str).fillna("")
+    if suffix in {".xlsx", ".xls"}:
+        return pd.read_excel(
+            path,
+            dtype=str,
+        ).fillna("")
 
-    raise ValueError(f"Unsupported decision-summary file type: {path}")
+    raise ValueError(
+        f"Unsupported decision-summary file type: {path}"
+    )
 
 
-def read_excel_sheet(path, sheet_name=0):
-    """Read one Excel sheet into a DataFrame."""
+def read_excel_sheet(
+    path,
+    sheet_name=0,
+):
+    """Read one Excel sheet."""
+
     return pd.read_excel(
         path,
         sheet_name=sheet_name,
@@ -127,236 +146,260 @@ def read_excel_sheet(path, sheet_name=0):
     ).fillna("")
 
 
-def make_output_excel_path(input_excel):
-    input_path = Path(input_excel)
-    return input_path.with_name(f"{input_path.stem}.updated{input_path.suffix}")
+def make_output_path(input_excel):
+    """Create default output filename."""
+
+    path = Path(input_excel)
+
+    return path.with_name(
+        f"{path.stem}.updated{path.suffix}"
+    )
 
 
-# -------------------------
-# Column helpers
-# -------------------------
+# =============================================================================
+# Column handling
+# =============================================================================
 
 def normalize_colname(value):
-    """Normalize column names for robust matching."""
-    return re.sub(r"[^a-z0-9]+", "_", str(value).strip().lower()).strip("_")
+    """Normalize column name for matching."""
+
+    return re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        str(value).strip().lower(),
+    ).strip("_")
 
 
-def find_column_by_candidates(columns, candidates, required=True, label="column"):
-    norm_to_real = {
-        normalize_colname(column): column
-        for column in columns
+def find_column(
+    columns,
+    candidates,
+    required=True,
+    label="column",
+):
+    """Find a column using normalized candidate names."""
+
+    lookup = {
+        normalize_colname(col): col
+        for col in columns
     }
 
     for candidate in candidates:
-        key = normalize_colname(candidate)
-        if key in norm_to_real:
-            return norm_to_real[key]
+
+        key = normalize_colname(
+            candidate
+        )
+
+        if key in lookup:
+            return lookup[key]
 
     if required:
         raise ValueError(
-            f"Could not find required {label}. Tried: {candidates}. "
+            f"Could not find required {label}. "
+            f"Tried: {candidates}. "
             f"Available columns: {list(columns)}"
         )
 
     return None
 
 
-def standardize_decision_columns(decision_df):
+def standardize_decision_columns(df):
     """
-    Rename decision-summary columns internally to lowercase standard names.
+    Rename decision-summary columns to standard internal names.
     """
-    col_map = {}
 
-    sample_col = find_column_by_candidates(
-        decision_df.columns,
-        ["sample", "Sample"],
-        required=True,
-        label="decision sample column",
-    )
+    candidates = {
+        "sample": (
+            ["sample"],
+            True,
+        ),
+        "further_action": (
+            [
+                "further_action",
+                "further action",
+            ],
+            True,
+        ),
+        "target_gene_coord": (
+            [
+                "target_gene_coord",
+                "target gene coord",
+            ],
+            True,
+        ),
+        "region": (
+            ["region"],
+            False,
+        ),
+        "gene": (
+            ["gene"],
+            False,
+        ),
+        "target_coords": (
+            [
+                "target_coords",
+                "target coords",
+            ],
+            False,
+        ),
+        "strand": (
+            [
+                "strand",
+                "target_strand",
+                "target strand",
+            ],
+            False,
+        ),
+        "target_sequence": (
+            [
+                "target_sequence",
+                "target sequence",
+            ],
+            False,
+        ),
+        "ref_sequence": (
+            [
+                "ref_sequence",
+                "ref sequence",
+                "reference_sequence",
+                "library sequence",
+            ],
+            False,
+        ),
+        "target_pident": (
+            [
+                "target_pident",
+                "target_pidentity",
+                "target pident",
+                "target pidentity",
+                "% identity",
+            ],
+            False,
+        ),
+        "mapping_tool": (
+            [
+                "tool",
+                "mapping_tool",
+                "mapping tool",
+            ],
+            False,
+        ),
+        "fasta_path": (
+            [
+                "fasta_path",
+                "fasta path",
+            ],
+            False,
+        ),
+    }
 
-    further_action_col = find_column_by_candidates(
-        decision_df.columns,
-        ["further_action", "Further action", "further action"],
-        required=True,
-        label="further_action column",
-    )
+    rename_map = {}
 
-    target_gene_coord_col = find_column_by_candidates(
-        decision_df.columns,
-        ["target_gene_coord", "Target gene coord", "target gene coord"],
-        required=True,
-        label="target_gene_coord column",
-    )
+    for standard_name, (
+        possible_names,
+        required,
+    ) in candidates.items():
 
-    region_col = find_column_by_candidates(
-        decision_df.columns,
-        ["region", "Region"],
-        required=False,
-        label="region column",
-    )
+        actual = find_column(
+            df.columns,
+            possible_names,
+            required=required,
+            label=standard_name,
+        )
 
-    gene_col = find_column_by_candidates(
-        decision_df.columns,
-        ["gene", "Gene"],
-        required=False,
-        label="gene column",
-    )
+        if actual is not None:
+            rename_map[
+                actual
+            ] = standard_name
 
-    target_coords_col = find_column_by_candidates(
-        decision_df.columns,
-        ["target_coords", "Target coords", "target coords"],
-        required=False,
-        label="target_coords column",
-    )
+    df = df.rename(
+        columns=rename_map
+    ).copy()
 
-    strand_col = find_column_by_candidates(
-        decision_df.columns,
-        ["strand", "Strand", "target_strand", "Target strand"],
-        required=False,
-        label="strand column",
-    )
-
-    target_sequence_col = find_column_by_candidates(
-        decision_df.columns,
-        ["target_sequence", "Target sequence", "target sequence"],
-        required=False,
-        label="target_sequence column",
-    )
-
-    ref_sequence_col = find_column_by_candidates(
-        decision_df.columns,
-        ["ref_sequence", "Ref sequence", "reference_sequence", "Library sequence"],
-        required=False,
-        label="ref_sequence column",
-    )
-
-    target_pident_col = find_column_by_candidates(
-        decision_df.columns,
-        [
-            "target_pident",
-            "target_pidentity",
-            "target pident",
-            "target pidentity",
-            "% identity",
-        ],
-        required=False,
-        label="target_pident column",
-    )
-
-    mapping_tool_col = find_column_by_candidates(
-        decision_df.columns,
-        ["tool", "Tool", "mapping_tool", "Mapping tool", "mapping tool"],
-        required=False,
-        label="decision mapping tool column",
-    )
-
-    col_map[sample_col] = "sample"
-    col_map[further_action_col] = "further_action"
-    col_map[target_gene_coord_col] = "target_gene_coord"
-
-    if region_col is not None:
-        col_map[region_col] = "region"
-
-    if gene_col is not None:
-        col_map[gene_col] = "gene"
-
-    if target_coords_col is not None:
-        col_map[target_coords_col] = "target_coords"
-
-    if strand_col is not None:
-        col_map[strand_col] = "strand"
-
-    if target_sequence_col is not None:
-        col_map[target_sequence_col] = "target_sequence"
-
-    if ref_sequence_col is not None:
-        col_map[ref_sequence_col] = "ref_sequence"
-
-    if target_pident_col is not None:
-        col_map[target_pident_col] = "target_pident"
-
-    if mapping_tool_col is not None:
-        col_map[mapping_tool_col] = "mapping_tool"
-
-    df = decision_df.rename(columns=col_map).copy()
-
-    optional_defaults = [
-        "region",
-        "gene",
-        "target_coords",
-        "strand",
-        "target_sequence",
-        "ref_sequence",
-        "target_pident",
-        "mapping_tool",
-    ]
-
-    for col in optional_defaults:
+    for col in candidates:
         if col not in df.columns:
             df[col] = ""
 
     return df
 
 
-def validate_excel_columns(excel_df):
-    required_excel_cols = {
-        EXCEL_SAMPLE_COL,
-        EXCEL_START_COL,
-        EXCEL_END_COL,
+def validate_excel_columns(df):
+    """Validate minimum required Excel columns."""
+
+    required = {
+        SAMPLE_COL,
+        START_COL,
+        END_COL,
     }
 
-    missing = required_excel_cols - set(excel_df.columns)
+    missing = (
+        required
+        - set(df.columns)
+    )
 
     if missing:
         raise ValueError(
-            "Input Excel file is missing required column(s): "
-            + ", ".join(sorted(missing))
+            "Input Excel is missing required column(s): "
+            + ", ".join(
+                sorted(missing)
+            )
         )
 
 
-# -------------------------
-# Sample normalization
-# -------------------------
+# =============================================================================
+# Normalization
+# =============================================================================
 
-def normalize_decision_sample_series(series):
+def normalize_sample_series(series):
     """
-    Normalize decision-summary Sample values.
+    Normalize sample names for internal matching.
 
-    Examples:
-    GCA_000001405.15_GRCh38_no_alt_analysis_set_ref_CHM13_0_chr14 GCF_009914755.1
-    -> gca_000001405.15_grch38_no_alt_analysis_set
-
-    hg00097_hap1_chm13_0_chr14
-    -> hg00097_hap1
-
-    HG00097_hap1_hprc_r2_v1.0.1
-    -> hg00097_hap1
-
-    GCA_000001405.15_GRCh38_no_alt_analysis_set.PanSN
-    -> gca_000001405.15_grch38_no_alt_analysis_set
-
-    hg01433_pat_nc_000007_14
-    -> hg01433_pat
-
-    hg002v1.1.mat_mt
-    -> hg002v1.1_mat
+    Original Sample display value is preserved separately.
     """
-    text = series.fillna("").astype(str).str.strip()
 
-    # Keep only the first whitespace-separated token.
+    text = (
+        series
+        .fillna("")
+        .astype(str)
+        .str.strip()
+    )
+
     text = text.str.split().str[0]
 
-    # Match the Excel normalization for PanSN sample names.
-    text = text.str.replace(r"\.pansn$", "", regex=True, case=False)
+    text = text.str.replace(
+        r"\.pansn$",
+        "",
+        regex=True,
+        case=False,
+    )
 
-    # Remove known suffixes.
-    text = text.str.replace(r"_ref.*$", "", regex=True, case=False)
-    text = text.str.replace(r"_chm13.*$", "", regex=True, case=False)
-    text = text.str.replace(r"_chm.*$", "", regex=True, case=False)
-    text = text.str.replace(r"_nc.*$", "", regex=True, case=False)
+    text = text.str.replace(
+        r"_ref.*$",
+        "",
+        regex=True,
+        case=False,
+    )
 
-    # Match the Excel normalization for haplotype sample names whose
-    # source/version suffix is not one of the known suffixes above.
+    text = text.str.replace(
+        r"_chm13.*$",
+        "",
+        regex=True,
+        case=False,
+    )
+
+    text = text.str.replace(
+        r"_chm.*$",
+        "",
+        regex=True,
+        case=False,
+    )
+
+    text = text.str.replace(
+        r"_nc.*$",
+        "",
+        regex=True,
+        case=False,
+    )
+
     text = text.str.replace(
         r"^(.+?_(?:hap[12]|mat|pat))(?:_|$).*$",
         r"\1",
@@ -364,7 +407,6 @@ def normalize_decision_sample_series(series):
         case=False,
     )
 
-    # Convert dot-separated mat/pat suffixes to underscore style.
     text = text.str.replace(
         r"\.(mat|pat)(?:_mt)?$",
         r"_\1",
@@ -375,632 +417,1507 @@ def normalize_decision_sample_series(series):
     return text.str.lower()
 
 
-def normalize_excel_sample_series(series):
-    """
-    Normalize Excel Sample values.
+def clean_text_series(series):
+    """Strip whitespace and non-breaking spaces."""
 
-    Examples:
-    GCA_000001405.15_GRCh38_no_alt_analysis_set.PanSN
-    -> gca_000001405.15_grch38_no_alt_analysis_set
-
-    hg00097_hap1_hprc_r2_v1.0.1
-    -> hg00097_hap1
-
-    hg002v1.1.mat_mt
-    -> hg002v1.1_mat
-
-    hg002v1.1.pat
-    -> hg002v1.1_pat
-    """
-    text = series.fillna("").astype(str).str.strip()
-
-    # Remove PanSN suffix.
-    text = text.str.replace(r"\.pansn$", "", regex=True, case=False)
-
-    # Convert dot-separated mat/pat suffixes to underscore style.
-    text = text.str.replace(
-        r"\.(mat|pat)(?:_mt)?$",
-        r"_\1",
-        regex=True,
-        case=False,
+    return (
+        series
+        .fillna("")
+        .astype(str)
+        .str.replace(
+            "\u00a0",
+            " ",
+            regex=False,
+        )
+        .str.strip()
     )
 
-    # For haplotype-style samples, keep sample + hap/mat/pat only.
-    text = text.str.replace(
-        r"^(.+?_(?:hap[12]|mat|pat))(?:_|$).*$",
-        r"\1",
-        regex=True,
-        case=False,
+
+def normalize_identity_series(series):
+    """Convert identity values to numeric."""
+
+    return pd.to_numeric(
+        clean_text_series(
+            series
+        )
+        .str.replace(
+            "%",
+            "",
+            regex=False,
+        ),
+        errors="coerce",
     )
 
-    return text.str.lower()
+
+def normalize_excel(df):
+    """
+    Normalize only columns actually used by the workflow.
+
+    Large sequence/text columns are intentionally left untouched
+    for performance.
+    """
+
+    df = df.copy()
+
+    # Sample
+    df[SAMPLE_COL] = (
+        df[SAMPLE_COL]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+    )
+
+    df["__sample_key"] = (
+        normalize_sample_series(
+            df[SAMPLE_COL]
+        )
+    )
+
+    # Region
+    if REGION_COL in df.columns:
+        df[REGION_COL] = (
+            df[REGION_COL]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.upper()
+        )
+
+    # Segment
+    if SEGMENT_COL in df.columns:
+        df[SEGMENT_COL] = (
+            df[SEGMENT_COL]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.upper()
+        )
+
+    # Strand
+    if STRAND_COL in df.columns:
+        df[STRAND_COL] = (
+            df[STRAND_COL]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+        )
+
+    # Target name
+    if TARGET_NAME_COL in df.columns:
+        df[TARGET_NAME_COL] = (
+            df[TARGET_NAME_COL]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+        )
+
+    # Coordinates
+    df["__start_int"] = pd.to_numeric(
+        df[START_COL],
+        errors="coerce",
+    ).astype("Int64")
+
+    df["__end_int"] = pd.to_numeric(
+        df[END_COL],
+        errors="coerce",
+    ).astype("Int64")
+
+    # Make final output coordinates consistent too.
+    df[START_COL] = (
+        df["__start_int"]
+    )
+
+    df[END_COL] = (
+        df["__end_int"]
+    )
+
+    # Identity
+    if IDENTITY_COL in df.columns:
+        df[IDENTITY_COL] = (
+            normalize_identity_series(
+                df[IDENTITY_COL]
+            )
+        )
+
+    return df
 
 
-# -------------------------
+def normalize_decisions(df):
+    """Normalize decision-summary fields used by the workflow."""
+
+    df = df.copy()
+
+    df["further_action"] = (
+        clean_text_series(
+            df["further_action"]
+        )
+        .str.lower()
+    )
+
+    df["__sample_key"] = (
+        normalize_sample_series(
+            df["sample"]
+        )
+    )
+
+    df["region"] = (
+        clean_text_series(
+            df["region"]
+        )
+        .str.upper()
+    )
+
+    df["gene"] = (
+        clean_text_series(
+            df["gene"]
+        )
+    )
+
+    df["strand"] = (
+        clean_text_series(
+            df["strand"]
+        )
+    )
+
+    df["mapping_tool"] = (
+        clean_text_series(
+            df["mapping_tool"]
+        )
+        .str.lower()
+    )
+
+    df["fasta_path"] = (
+        clean_text_series(
+            df["fasta_path"]
+        )
+    )
+
+    return df
+
+
+# =============================================================================
 # Coordinate parsing
-# -------------------------
+# =============================================================================
 
 def parse_target_gene_coord(value):
     """
-    Parse original/current coordinate from target_gene_coord.
+    Parse current coordinate from target_gene_coord.
 
     Example:
-    GCA_...__TRA:134678-134686
-    -> 134678, 134686
+      GCA_...__TRA:134678-134686
+      -> (134678, 134686)
     """
-    value = str(value).strip()
-    if not value:
-        return None
 
-    match = TARGET_GENE_COORD_RE.search(value)
+    match = TARGET_GENE_COORD_RE.search(
+        str(value).strip()
+    )
+
     if not match:
         return None
 
-    return int(match.group(1)), int(match.group(2))
+    return (
+        int(match.group(1)),
+        int(match.group(2)),
+    )
 
 
 def parse_target_coords(value):
     """
-    Convert coordinates after ``@`` from target-relative coordinates to
-    absolute Excel coordinates using the start of the extracted region.
+    Convert target-relative coordinates to absolute coordinates.
 
     Example:
-    SAMPLE|...:276291-298693@14186:14444
+      SAMPLE|...:276291-298693@14186:14444
 
-    Start coord = 276291 + 14186 - 1 = 290476
-    End coord   = 276291 + 14444     = 290735
-
-    Returns:
-        (290476, 290735)
+    Start = 276291 + 14186 - 1
+    End   = 276291 + 14444
     """
-    value = str(value).strip()
-    if not value:
-        return None
 
-    match = TARGET_COORDS_RE.search(value)
+    match = TARGET_COORDS_RE.search(
+        str(value).strip()
+    )
+
     if not match:
         return None
 
-    region_start = int(match.group(1))
-    relative_start = int(match.group(3))
-    relative_end = int(match.group(4))
+    region_start = int(
+        match.group(1)
+    )
 
-    absolute_start = region_start + relative_start - 1
-    absolute_end = region_start + relative_end
+    relative_start = int(
+        match.group(3)
+    )
 
-    return absolute_start, absolute_end
+    relative_end = int(
+        match.group(4)
+    )
+
+    return (
+        region_start
+        + relative_start
+        - 1,
+
+        region_start
+        + relative_end,
+    )
 
 
-def normalize_excel_coord_series(series):
-    """
-    Convert Excel coordinate column to nullable integer.
+# =============================================================================
+# Reporting
+# =============================================================================
 
-    Handles:
-    134678
-    134678.0
-    "134678"
-    """
-    return pd.to_numeric(series, errors="coerce").astype("Int64")
+def report_matching_summary(
+    decision_df,
+    excel_df,
+):
+    """Print sample matching statistics."""
 
-
-# -------------------------
-# Matching summary
-# -------------------------
-
-def report_matching_summary(decision_df, excel_df):
     decision_keys = set(
         decision_df.loc[
-            decision_df["__sample_key"] != "",
+            decision_df[
+                "__sample_key"
+            ] != "",
             "__sample_key",
-        ].unique()
+        ]
     )
 
     excel_keys = set(
         excel_df.loc[
-            excel_df["__sample_key"] != "",
+            excel_df[
+                "__sample_key"
+            ] != "",
             "__sample_key",
-        ].unique()
+        ]
     )
 
-    matched = decision_keys.intersection(excel_keys)
-    unmatched = decision_keys.difference(excel_keys)
+    matched = (
+        decision_keys
+        & excel_keys
+    )
 
-    if decision_keys:
-        pct = len(matched) / len(decision_keys) * 100
-    else:
-        pct = 0
+    unmatched = (
+        decision_keys
+        - excel_keys
+    )
+
+    pct = (
+        100
+        * len(matched)
+        / len(decision_keys)
+        if decision_keys
+        else 0
+    )
 
     print("\n" + "=" * 80)
-    print("TOTAL UNIQUE MATCHING SUMMARY")
+    print("MATCHING SUMMARY")
     print("=" * 80)
-    print(f"Unique decision-summary keys: {len(decision_keys)}")
-    print(f"Unique Excel Sample keys: {len(excel_keys)}")
-    print(f"Matched decision-summary keys: {len(matched)}")
-    print(f"Unmatched decision-summary keys: {len(unmatched)}")
-    print(f"Match percentage: {pct:.2f}%")
 
-    print("\nFirst 20 unmatched decision-summary keys:")
-    for key in sorted(unmatched)[:20]:
-        print(f"  - {key}")
+    print(
+        f"Decision samples: "
+        f"{len(decision_keys)}"
+    )
+
+    print(
+        f"Excel samples: "
+        f"{len(excel_keys)}"
+    )
+
+    print(
+        f"Matched: "
+        f"{len(matched)}"
+    )
+
+    print(
+        f"Unmatched: "
+        f"{len(unmatched)}"
+    )
+
+    print(
+        f"Match percentage: "
+        f"{pct:.2f}%"
+    )
+
+    if unmatched:
+
+        print(
+            "\nFirst 20 unmatched samples:"
+        )
+
+        for key in sorted(
+            unmatched
+        )[:20]:
+
+            print(
+                f"  - {key}"
+            )
 
 
-# -------------------------
-# Removal logic
-# -------------------------
+# =============================================================================
+# Remove actions
+# =============================================================================
 
-def apply_removals(action_df, excel_df):
-    """
-    Fast pandas removal.
+def apply_removals(
+    decision_df,
+    excel_df,
+):
+    """Apply remove_from_sample actions."""
 
-    For remove_from_sample:
-    remove rows where:
-    - normalized sample matches
-    - Start coord matches parsed target_gene_coord start
-    - End coord matches parsed target_gene_coord end
-    """
-    sub = action_df[
-        action_df["further_action"].isin(REMOVE_ACTIONS)
+    sub = decision_df[
+        decision_df[
+            "further_action"
+        ].isin(
+            REMOVE_ACTIONS
+        )
     ].copy()
 
     if sub.empty:
-        print("\nNo remove_from_sample rows found.")
+        print(
+            "\nNo remove_from_sample rows."
+        )
         return excel_df
 
-    parsed = sub["target_gene_coord"].map(parse_target_gene_coord)
+    parsed = (
+        sub[
+            "target_gene_coord"
+        ]
+        .map(
+            parse_target_gene_coord
+        )
+    )
 
-    sub["remove_start"] = parsed.map(lambda x: x[0] if x is not None else pd.NA)
-    sub["remove_end"] = parsed.map(lambda x: x[1] if x is not None else pd.NA)
+    sub["__remove_start"] = (
+        parsed.map(
+            lambda x:
+            x[0]
+            if x
+            else pd.NA
+        )
+    )
 
-    bad_rows = sub[
-        sub["remove_start"].isna() | sub["remove_end"].isna()
+    sub["__remove_end"] = (
+        parsed.map(
+            lambda x:
+            x[1]
+            if x
+            else pd.NA
+        )
+    )
+
+    invalid = sub[
+        sub["__remove_start"].isna()
+        | sub["__remove_end"].isna()
     ]
 
-    if not bad_rows.empty:
-        print("\nCould not parse target_gene_coord for these remove rows; skipping first 20:")
+    if not invalid.empty:
+
         print(
-            bad_rows[
-                ["sample", "further_action", "target_gene_coord"]
-            ].head(20).to_string(index=False)
+            "\nWarning: could not parse "
+            "target_gene_coord for:"
         )
 
-    sub = sub.dropna(subset=["remove_start", "remove_end"]).copy()
+        print(
+            invalid[
+                [
+                    "sample",
+                    "target_gene_coord",
+                ]
+            ]
+            .head(20)
+            .to_string(
+                index=False
+            )
+        )
 
-    sub["remove_start"] = sub["remove_start"].astype(int)
-    sub["remove_end"] = sub["remove_end"].astype(int)
+    sub = (
+        sub.dropna(
+            subset=[
+                "__remove_start",
+                "__remove_end",
+            ]
+        )
+        .copy()
+    )
 
-    sub = sub.drop_duplicates(
-        subset=["__sample_key", "remove_start", "remove_end"]
-    ).copy()
+    if sub.empty:
+        return excel_df
+
+    sub["__remove_start"] = (
+        sub["__remove_start"]
+        .astype("Int64")
+    )
+
+    sub["__remove_end"] = (
+        sub["__remove_end"]
+        .astype("Int64")
+    )
+
+    removal_keys = (
+        sub[
+            [
+                "__sample_key",
+                "__remove_start",
+                "__remove_end",
+            ]
+        ]
+        .drop_duplicates()
+        .rename(
+            columns={
+                "__remove_start":
+                    "__start_int",
+
+                "__remove_end":
+                    "__end_int",
+            }
+        )
+    )
+
+    before = len(
+        excel_df
+    )
+
+    excel_df = (
+        excel_df.merge(
+            removal_keys.assign(
+                __remove=True
+            ),
+            on=[
+                "__sample_key",
+                "__start_int",
+                "__end_int",
+            ],
+            how="left",
+        )
+    )
+
+    excel_df = (
+        excel_df.loc[
+            excel_df[
+                "__remove"
+            ].isna()
+        ]
+        .drop(
+            columns=[
+                "__remove"
+            ]
+        )
+        .copy()
+    )
+
+    removed = (
+        before
+        - len(excel_df)
+    )
 
     print("\n" + "=" * 80)
     print("REMOVAL SUMMARY")
     print("=" * 80)
-    print(f"Unique removal requests: {len(sub)}")
 
-    if len(sub) > 0:
-        print("\nFirst 20 removal requests:")
-        print(
-            sub[
-                ["sample", "__sample_key", "remove_start", "remove_end"]
-            ].head(20).to_string(index=False)
-        )
-
-    before = len(excel_df)
-
-    removal_keys = sub[
-        ["__sample_key", "remove_start", "remove_end"]
-    ].rename(
-        columns={
-            "remove_start": "__start_int",
-            "remove_end": "__end_int",
-        }
+    print(
+        f"Removal requests: "
+        f"{len(removal_keys)}"
     )
 
-    excel_with_index = excel_df.reset_index().rename(columns={"index": "__row_id"})
-
-    matched_rows = excel_with_index.merge(
-        removal_keys,
-        on=["__sample_key", "__start_int", "__end_int"],
-        how="inner",
+    print(
+        f"Excel rows removed: "
+        f"{removed}"
     )
-
-    row_ids_to_remove = set(matched_rows["__row_id"].tolist())
-
-    removed_count = len(row_ids_to_remove)
-
-    print(f"Excel rows matched for removal: {removed_count}")
-
-    if removed_count > 0:
-        print("\nFirst 20 Excel rows that will be removed:")
-        cols_to_show = [
-            EXCEL_SAMPLE_COL,
-            "__sample_key",
-            EXCEL_START_COL,
-            EXCEL_END_COL,
-        ]
-        existing_cols = [col for col in cols_to_show if col in matched_rows.columns]
-        print(matched_rows[existing_cols].head(20).to_string(index=False))
-
-    excel_df = excel_with_index.loc[
-        ~excel_with_index["__row_id"].isin(row_ids_to_remove)
-    ].drop(columns=["__row_id"]).copy()
-
-    after = len(excel_df)
-
-    print(f"Rows before removal: {before}")
-    print(f"Rows after removal: {after}")
-    print(f"Rows removed: {before - after}")
 
     return excel_df
 
 
-# -------------------------
-# Add / replace logic
-# -------------------------
+# =============================================================================
+# Add / replacement helpers
+# =============================================================================
 
 def infer_segment_from_gene(gene):
-    """
-    Optional helper for Segment column.
+    """Infer V/D/J/C from gene name."""
 
-    TRAV/TRBV/TRGV/TRDV -> V
-    TRAJ/TRBJ/TRGJ/TRDJ -> J
-    TRAC/TRBC/TRGC/TRDC -> C
-    TRBD/TRDD -> D
-    """
-    gene = str(gene)
+    gene = (
+        str(gene)
+        .strip()
+        .upper()
+    )
 
     if len(gene) >= 4:
-        segment_letter = gene[3]
-        if segment_letter in {"V", "D", "J", "C"}:
-            return segment_letter
+
+        segment = gene[3]
+
+        if segment in {
+            "V",
+            "D",
+            "J",
+            "C",
+        }:
+            return segment
 
     return ""
 
 
-def choose_excel_sample_name(excel_df, sample_key):
-    """
-    Pick an existing Excel Sample value for a normalized sample key.
-    """
-    mask = excel_df["__sample_key"] == sample_key
+def infer_status_from_identity(value):
+    """100 -> Known; below 100 -> Novel."""
 
-    if mask.any():
-        return excel_df.loc[mask, EXCEL_SAMPLE_COL].iloc[0]
-
-    return sample_key
-
-
-def copy_existing_sample_values(excel_source_df, sample_key, region, new_row, columns_to_copy):
-    """
-    Copy selected sample-level values from an existing Excel row
-    with the same normalized sample key.
-
-    This is used for columns such as:
-    - Contig
-    - Extraction status
-    - Population
-
-    The source dataframe should be the original Excel dataframe before
-    add/replace removals, so values are still available even if old rows
-    are removed before new rows are appended.
-    """
-    if "__sample_key" not in excel_source_df.columns:
-        return new_row
-
-    mask = ((excel_source_df["__sample_key"] == sample_key) & (excel_source_df["Region"] == region))
-
-    if not mask.any():
-        return new_row
-
-    existing_row = excel_source_df.loc[mask].iloc[0]
-
-    for col in columns_to_copy:
-        if col in excel_source_df.columns:
-            new_row[col] = existing_row.get(col, "")
-
-    return new_row
-
-
-def infer_status_from_identity(identity_value):
-    """
-    Infer Status from % identity.
-
-    100% identity -> Known
-    below 100%   -> Novel
-    blank/invalid -> blank
-    """
-    value = str(identity_value).strip().replace("%", "")
-
-    if value == "":
+    if pd.isna(value):
         return ""
 
     try:
-        identity = float(value)
-    except ValueError:
+        value = float(
+            value
+        )
+
+    except (
+        TypeError,
+        ValueError,
+    ):
         return ""
 
-    if identity == 100:
+    if value == 100:
         return "Known"
 
-    if identity < 100:
+    if value < 100:
         return "Novel"
 
     return ""
 
 
-def infer_strand_from_existing_region(excel_source_df, sample_key, region):
-    """Infer added-row strand from existing sample-region annotations.
+def choose_sample_name(
+    excel_source_df,
+    sample_key,
+):
+    """Preserve existing displayed Sample value."""
 
-    BLAST hit direction is an alignment property, not necessarily the strand
-    convention used by the sample annotation. For new rows, prefer the
-    dominant existing Excel Strand for the same normalized sample and region.
-    """
-    required = {"__sample_key", EXCEL_REGION_COL, EXCEL_STRAND_COL}
-    if not required.issubset(excel_source_df.columns):
+    rows = excel_source_df.loc[
+        excel_source_df[
+            "__sample_key"
+        ]
+        == sample_key
+    ]
+
+    if not rows.empty:
+
+        return rows[
+            SAMPLE_COL
+        ].iloc[0]
+
+    return sample_key
+
+
+def infer_region_strand(
+    excel_source_df,
+    sample_key,
+    region,
+):
+    """Infer strand from existing sample/region rows."""
+
+    required = {
+        "__sample_key",
+        REGION_COL,
+        STRAND_COL,
+    }
+
+    if not required.issubset(
+        excel_source_df.columns
+    ):
         return ""
 
-    mask = (
-        (excel_source_df["__sample_key"] == sample_key)
-        & (excel_source_df[EXCEL_REGION_COL] == region)
-    )
     strands = (
-        excel_source_df.loc[mask, EXCEL_STRAND_COL]
-        .astype(str)
-        .str.strip()
+        excel_source_df.loc[
+            (
+                excel_source_df[
+                    "__sample_key"
+                ]
+                == sample_key
+            )
+            &
+            (
+                excel_source_df[
+                    REGION_COL
+                ]
+                == region
+            ),
+            STRAND_COL,
+        ]
     )
-    strands = strands[strands.isin(["+", "-"])]
+
+    strands = strands[
+        strands.isin(
+            [
+                "+",
+                "-",
+            ]
+        )
+    ]
 
     if strands.empty:
         return ""
 
-    counts = strands.value_counts()
-    if len(counts) > 1 and counts.iloc[0] == counts.iloc[1]:
+    counts = (
+        strands.value_counts()
+    )
+
+    if (
+        len(counts) > 1
+        and counts.iloc[0]
+        == counts.iloc[1]
+    ):
         return ""
 
     return counts.index[0]
 
 
-def get_gene_mask(excel_df, gene):
+def copy_existing_values(
+    new_row,
+    excel_source_df,
+    sample_key,
+    region,
+):
     """
-    Optional gene matching for removing stale rows before add/replace.
+    Copy sample-level metadata from one
+    existing row for the same sample+region.
     """
-    gene = str(gene)
 
-    if gene == "":
-        return pd.Series(False, index=excel_df.index)
+    if REGION_COL not in excel_source_df.columns:
+        return new_row
 
-    if EXCEL_TARGET_NAME_COL in excel_df.columns:
-        return excel_df[EXCEL_TARGET_NAME_COL].astype(str) == gene
-
-    return excel_df.astype(str).apply(
-        lambda row: gene in row.values,
-        axis=1,
-    )
-
-
-def remove_old_rows_before_add(excel_df, sample_key, gene):
-    """
-    Remove existing rows for the same normalized sample + gene before add/replace.
-    This prevents duplicate stale annotations.
-    """
-    sample_mask = excel_df["__sample_key"] == sample_key
-    gene_mask = get_gene_mask(excel_df, gene)
-
-    remove_mask = sample_mask & gene_mask
-
-    removed = int(remove_mask.sum())
-
-    if removed > 0:
-        excel_df = excel_df.loc[~remove_mask].copy()
-
-    return excel_df, removed
-
-
-def make_clean_excel_row(excel_df, excel_source_df, decision_row, start, end):
-    """
-    Build a new row from scratch.
-
-    Only fills fields that are safe/known.
-    Everything else remains blank.
-
-    Newly added rows get Mapping tool from the decision summary.
-
-    Selected sample-level columns are copied from the original input Excel
-    row with the same normalized sample key:
-    - Contig
-    - Extraction status
-    - Population
-
-    Newly added rows get Status based on % identity:
-    - 100 -> Known
-    - below 100 -> Novel
-    """
-    new_row = {col: "" for col in excel_df.columns}
-
-    sample_key = decision_row["__sample_key"]
-    gene = decision_row.get("gene", "")
-    region = decision_row.get("region", "")
-
-    new_row[EXCEL_SAMPLE_COL] = choose_excel_sample_name(excel_source_df, sample_key)
-    new_row[EXCEL_START_COL] = int(start)
-    new_row[EXCEL_END_COL] = int(end)
-
-    new_row = copy_existing_sample_values(
-        excel_source_df=excel_source_df,
-        sample_key=sample_key, region=region,
-        new_row=new_row,
-        columns_to_copy=EXCEL_COPY_FROM_EXISTING_SAMPLE_COLS,
-    )
-
-    if EXCEL_REGION_COL in excel_df.columns:
-        new_row[EXCEL_REGION_COL] = region
-
-    if EXCEL_SEGMENT_COL in excel_df.columns:
-        new_row[EXCEL_SEGMENT_COL] = infer_segment_from_gene(gene)
-
-    if EXCEL_STRAND_COL in excel_df.columns:
-        new_row[EXCEL_STRAND_COL] = (infer_strand_from_existing_region(excel_source_df, sample_key, region)
-            or decision_row.get("strand", ""))
-
-    if EXCEL_TARGET_NAME_COL in excel_df.columns:
-        new_row[EXCEL_TARGET_NAME_COL] = gene
-
-    if EXCEL_LIBRARY_NAME_COL in excel_df.columns:
-        new_row[EXCEL_LIBRARY_NAME_COL] = gene
-
-    if EXCEL_SHORT_NAME_COL in excel_df.columns:
-        new_row[EXCEL_SHORT_NAME_COL] = gene
-
-    if EXCEL_TARGET_SEQUENCE_COL in excel_df.columns:
-        new_row[EXCEL_TARGET_SEQUENCE_COL] = decision_row.get("target_sequence", "")
-
-    if EXCEL_LIBRARY_SEQUENCE_COL in excel_df.columns:
-        new_row[EXCEL_LIBRARY_SEQUENCE_COL] = decision_row.get("ref_sequence", "")
-
-    # Decision summary target_pident -> Excel % identity
-    if EXCEL_IDENTITY_COL in excel_df.columns:
-        new_row[EXCEL_IDENTITY_COL] = decision_row.get("target_pident", "")
-
-    # Newly added rows:
-    # 100% identity -> Known
-    # below 100% -> Novel
-    if EXCEL_STATUS_COL in excel_df.columns:
-        new_row[EXCEL_STATUS_COL] = infer_status_from_identity(
-            decision_row.get("target_pident", "")
+    rows = excel_source_df.loc[
+        (
+            excel_source_df[
+                "__sample_key"
+            ]
+            == sample_key
         )
+        &
+        (
+            excel_source_df[
+                REGION_COL
+            ]
+            == region
+        )
+    ]
 
-    # Use the decision-summary tool for newly added rows.
-    # Existing rows are not changed. Unsupported values stay blank.
-    if EXCEL_MAPPING_COL in excel_df.columns:
-        mapping_tool = str(decision_row.get("mapping_tool", "")).strip().lower()
-        if mapping_tool in DECISION_MAPPING_TOOLS:
-            new_row[EXCEL_MAPPING_COL] = mapping_tool
+    if rows.empty:
+        return new_row
+
+    existing = (
+        rows.iloc[0]
+    )
+
+    for col in COPY_FROM_EXISTING_SAMPLE_COLS:
+
+        if col in excel_source_df.columns:
+
+            new_row[col] = (
+                existing.get(
+                    col,
+                    "",
+                )
+            )
 
     return new_row
 
 
-def apply_adds_and_replacements(action_df, excel_df, excel_source_df):
-    """
-    Fast pandas add / replace.
+def build_new_row(
+    excel_df,
+    excel_source_df,
+    decision_row,
+    start,
+    end,
+):
+    """Build one new Excel annotation row."""
 
-    For add_to_sample and replace-like actions:
-    1. parse corrected coordinates from target_coords
-    2. remove old rows for same normalized sample + gene
-    3. add one clean new row
+    new_row = {
+        col: ""
+        for col in excel_df.columns
+    }
 
-    excel_source_df is the original input Excel after helper columns were added.
-    It is used only as a stable source for copying sample-level columns such as:
-    Contig, Extraction status, and Population.
+    sample_key = (
+        decision_row[
+            "__sample_key"
+        ]
+    )
+
+    gene = (
+        str(
+            decision_row.get(
+                "gene",
+                "",
+            )
+        )
+        .strip()
+    )
+
+    region = (
+        str(
+            decision_row.get(
+                "region",
+                "",
+            )
+        )
+        .strip()
+        .upper()
+    )
+
+    identity = (
+        normalize_identity_series(
+            pd.Series(
+                [
+                    decision_row.get(
+                        "target_pident",
+                        "",
+                    )
+                ]
+            )
+        )
+        .iloc[0]
+    )
+
+    new_row[
+        SAMPLE_COL
+    ] = choose_sample_name(
+        excel_source_df,
+        sample_key,
+    )
+
+    new_row[
+        START_COL
+    ] = int(
+        start
+    )
+
+    new_row[
+        END_COL
+    ] = int(
+        end
+    )
+
+    new_row[
+        "__sample_key"
+    ] = sample_key
+
+    new_row[
+        "__start_int"
+    ] = int(
+        start
+    )
+
+    new_row[
+        "__end_int"
+    ] = int(
+        end
+    )
+
+    new_row = (
+        copy_existing_values(
+            new_row,
+            excel_source_df,
+            sample_key,
+            region,
+        )
+    )
+
+    if REGION_COL in excel_df.columns:
+
+        new_row[
+            REGION_COL
+        ] = region
+
+    if SEGMENT_COL in excel_df.columns:
+
+        new_row[
+            SEGMENT_COL
+        ] = infer_segment_from_gene(
+            gene
+        )
+
+    if STRAND_COL in excel_df.columns:
+
+        new_row[
+            STRAND_COL
+        ] = (
+            infer_region_strand(
+                excel_source_df,
+                sample_key,
+                region,
+            )
+            or str(
+                decision_row.get(
+                    "strand",
+                    "",
+                )
+            ).strip()
+        )
+
+    for col in [
+        TARGET_NAME_COL,
+        LIBRARY_NAME_COL,
+        SHORT_NAME_COL,
+    ]:
+
+        if col in excel_df.columns:
+            new_row[col] = gene
+
+    if TARGET_SEQUENCE_COL in excel_df.columns:
+
+        new_row[
+            TARGET_SEQUENCE_COL
+        ] = decision_row.get(
+            "target_sequence",
+            "",
+        )
+
+    if LIBRARY_SEQUENCE_COL in excel_df.columns:
+
+        new_row[
+            LIBRARY_SEQUENCE_COL
+        ] = decision_row.get(
+            "ref_sequence",
+            "",
+        )
+
+    if IDENTITY_COL in excel_df.columns:
+
+        new_row[
+            IDENTITY_COL
+        ] = identity
+
+    if STATUS_COL in excel_df.columns:
+
+        new_row[
+            STATUS_COL
+        ] = infer_status_from_identity(
+            identity
+        )
+
+    if MAPPING_COL in excel_df.columns:
+
+        mapping_tool = (
+            str(
+                decision_row.get(
+                    "mapping_tool",
+                    "",
+                )
+            )
+            .strip()
+            .lower()
+        )
+
+        if mapping_tool in DECISION_MAPPING_TOOLS:
+
+            new_row[
+                MAPPING_COL
+            ] = mapping_tool
+
+    return new_row
+
+
+# =============================================================================
+# Add / replace
+# =============================================================================
+
+def apply_adds_and_replacements(
+    decision_df,
+    excel_df,
+    excel_source_df,
+):
     """
-    sub = action_df[
-        action_df["further_action"].isin(ADD_ACTIONS | REPLACE_ACTIONS)
+    Apply add and replacement actions.
+
+    Existing sample+gene rows are removed in one vectorized operation.
+    """
+
+    sub = decision_df[
+        decision_df[
+            "further_action"
+        ].isin(
+            ADD_ACTIONS
+            | REPLACE_ACTIONS
+        )
     ].copy()
 
     if sub.empty:
-        print("\nNo add_to_sample or replace rows found.")
-        return excel_df
 
-    parsed = sub["target_coords"].map(parse_target_coords)
-
-    sub["new_start"] = parsed.map(lambda x: x[0] if x is not None else pd.NA)
-    sub["new_end"] = parsed.map(lambda x: x[1] if x is not None else pd.NA)
-
-    bad_rows = sub[
-        sub["new_start"].isna() | sub["new_end"].isna()
-    ]
-
-    if not bad_rows.empty:
-        print("\nCould not parse target_coords for these add/replace rows; skipping first 20:")
         print(
-            bad_rows[
-                ["sample", "further_action", "target_coords"]
-            ].head(20).to_string(index=False)
+            "\nNo add/replace rows."
         )
 
-    sub = sub.dropna(subset=["new_start", "new_end"]).copy()
+        return excel_df
 
-    sub["new_start"] = sub["new_start"].astype(int)
-    sub["new_end"] = sub["new_end"].astype(int)
+    parsed = (
+        sub[
+            "target_coords"
+        ]
+        .map(
+            parse_target_coords
+        )
+    )
 
-    sub = sub.drop_duplicates(
-        subset=["__sample_key", "gene", "new_start", "new_end"]
-    ).copy()
+    sub["__new_start"] = (
+        parsed.map(
+            lambda x:
+            x[0]
+            if x
+            else pd.NA
+        )
+    )
+
+    sub["__new_end"] = (
+        parsed.map(
+            lambda x:
+            x[1]
+            if x
+            else pd.NA
+        )
+    )
+
+    invalid = sub[
+        sub["__new_start"].isna()
+        | sub["__new_end"].isna()
+    ]
+
+    if not invalid.empty:
+
+        print(
+            "\nWarning: could not parse "
+            "target_coords for:"
+        )
+
+        print(
+            invalid[
+                [
+                    "sample",
+                    "gene",
+                    "target_coords",
+                ]
+            ]
+            .head(20)
+            .to_string(
+                index=False
+            )
+        )
+
+    sub = (
+        sub.dropna(
+            subset=[
+                "__new_start",
+                "__new_end",
+            ]
+        )
+        .copy()
+    )
+
+    if sub.empty:
+        return excel_df
+
+    sub["__new_start"] = (
+        sub["__new_start"]
+        .astype("Int64")
+    )
+
+    sub["__new_end"] = (
+        sub["__new_end"]
+        .astype("Int64")
+    )
+
+    sub["gene"] = (
+        sub["gene"]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+    )
+
+    sub = (
+        sub.drop_duplicates(
+            subset=[
+                "__sample_key",
+                "gene",
+                "__new_start",
+                "__new_end",
+            ]
+        )
+        .copy()
+    )
+
+    # -----------------------------------------------------------------
+    # Remove stale sample+gene rows in one operation.
+    # -----------------------------------------------------------------
+
+    old_rows_removed = 0
+
+    if TARGET_NAME_COL in excel_df.columns:
+
+        stale_keys = (
+            sub.loc[
+                sub[
+                    "gene"
+                ] != "",
+                [
+                    "__sample_key",
+                    "gene",
+                ],
+            ]
+            .drop_duplicates()
+            .rename(
+                columns={
+                    "gene":
+                        TARGET_NAME_COL,
+                }
+            )
+        )
+
+        if not stale_keys.empty:
+
+            excel_df = (
+                excel_df.merge(
+                    stale_keys.assign(
+                        __remove_old=True
+                    ),
+                    on=[
+                        "__sample_key",
+                        TARGET_NAME_COL,
+                    ],
+                    how="left",
+                )
+            )
+
+            remove_mask = (
+                excel_df[
+                    "__remove_old"
+                ]
+                .fillna(False)
+                .eq(True)
+            )
+
+            old_rows_removed = int(
+                remove_mask.sum()
+            )
+
+            excel_df = (
+                excel_df.loc[
+                    ~remove_mask
+                ]
+                .drop(
+                    columns=[
+                        "__remove_old"
+                    ]
+                )
+                .copy()
+            )
+
+    # -----------------------------------------------------------------
+    # Build new rows.
+    # -----------------------------------------------------------------
+
+    rows_to_add = []
+
+    for _, row in sub.iterrows():
+
+        rows_to_add.append(
+            build_new_row(
+                excel_df,
+                excel_source_df,
+                row,
+                row[
+                    "__new_start"
+                ],
+                row[
+                    "__new_end"
+                ],
+            )
+        )
+
+    if rows_to_add:
+
+        add_df = pd.DataFrame(
+            rows_to_add,
+            columns=excel_df.columns,
+        )
+
+        excel_df = pd.concat(
+            [
+                excel_df,
+                add_df,
+            ],
+            ignore_index=True,
+        )
 
     print("\n" + "=" * 80)
     print("ADD / REPLACE SUMMARY")
     print("=" * 80)
-    print(f"Unique add/replace requests: {len(sub)}")
 
-    if len(sub) > 0:
-        print("\nFirst 20 add/replace requests:")
-        cols_to_show = [
-            "sample",
-            "__sample_key",
-            "gene",
-            "new_start",
-            "new_end",
-            "target_pident",
-            "mapping_tool",
-        ]
-        existing_cols = [col for col in cols_to_show if col in sub.columns]
-        print(sub[existing_cols].head(20).to_string(index=False))
+    print(
+        f"Add/replace requests: "
+        f"{len(sub)}"
+    )
 
-    rows_to_add = []
-    total_old_rows_removed = 0
+    print(
+        f"Old rows removed: "
+        f"{old_rows_removed}"
+    )
 
-    for _, row in sub.iterrows():
-        sample_key = row["__sample_key"]
-        gene = row.get("gene", "")
-
-        excel_df, removed_count = remove_old_rows_before_add(
-            excel_df=excel_df,
-            sample_key=sample_key,
-            gene=gene,
-        )
-
-        total_old_rows_removed += removed_count
-
-        new_row = make_clean_excel_row(
-            excel_df=excel_df,
-            excel_source_df=excel_source_df,
-            decision_row=row,
-            start=row["new_start"],
-            end=row["new_end"],
-        )
-
-        rows_to_add.append(new_row)
-
-    if rows_to_add:
-        add_df = pd.DataFrame(rows_to_add, columns=excel_df.columns)
-        excel_df = pd.concat([excel_df, add_df], ignore_index=True)
-
-    print(f"Old rows removed before add/replace: {total_old_rows_removed}")
-    print(f"New rows added: {len(rows_to_add)}")
+    print(
+        f"New rows added: "
+        f"{len(rows_to_add)}"
+    )
 
     return excel_df
 
 
-# -------------------------
-# Main workflow
-# -------------------------
+# =============================================================================
+# Duplicate cleanup
+# =============================================================================
+
+def remove_duplicate_annotations_by_identity(
+    excel_df,
+):
+    """
+    Resolve duplicate annotations efficiently.
+
+    Duplicate definition:
+      Sample
+      Region
+      Segment
+      Start coord
+      End coord
+
+    Keep only the row with the highest % identity.
+
+    Only duplicated rows are sorted.
+    """
+
+    required = [
+        "__sample_key",
+        REGION_COL,
+        SEGMENT_COL,
+        "__start_int",
+        "__end_int",
+        IDENTITY_COL,
+    ]
+
+    missing = [
+        col
+        for col in required
+        if col not in excel_df.columns
+    ]
+
+    if missing:
+
+        print(
+            "\nWarning: duplicate cleanup skipped. "
+            f"Missing columns: {missing}"
+        )
+
+        return excel_df
+
+    key_cols = [
+        "__sample_key",
+        REGION_COL,
+        SEGMENT_COL,
+        "__start_int",
+        "__end_int",
+    ]
+
+    duplicate_mask = (
+        excel_df.duplicated(
+            subset=key_cols,
+            keep=False,
+        )
+    )
+
+    duplicate_count = int(
+        duplicate_mask.sum()
+    )
+
+    if duplicate_count == 0:
+
+        print(
+            "\nNo duplicate coordinate annotations found."
+        )
+
+        return excel_df
+
+    # Rows that are not duplicated never need sorting.
+    unique_df = (
+        excel_df.loc[
+            ~duplicate_mask
+        ]
+        .copy()
+    )
+
+    duplicate_df = (
+        excel_df.loc[
+            duplicate_mask
+        ]
+        .copy()
+    )
+
+    duplicate_df[
+        "__identity_numeric"
+    ] = pd.to_numeric(
+        duplicate_df[
+            IDENTITY_COL
+        ],
+        errors="coerce",
+    )
+
+    duplicate_groups = (
+        duplicate_df[
+            key_cols
+        ]
+        .drop_duplicates()
+    )
+
+    duplicate_df = (
+        duplicate_df.sort_values(
+            by=(
+                key_cols
+                + [
+                    "__identity_numeric"
+                ]
+            ),
+            ascending=[
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+            ],
+            kind="stable",
+            na_position="last",
+        )
+    )
+
+    kept_duplicates = (
+        duplicate_df.drop_duplicates(
+            subset=key_cols,
+            keep="first",
+        )
+        .drop(
+            columns=[
+                "__identity_numeric"
+            ]
+        )
+    )
+
+    removed = (
+        len(duplicate_df)
+        - len(kept_duplicates)
+    )
+
+    print("\n" + "=" * 80)
+    print("DUPLICATE COORDINATE SUMMARY")
+    print("=" * 80)
+
+    print(
+        f"Duplicate groups: "
+        f"{len(duplicate_groups)}"
+    )
+
+    print(
+        f"Rows involved: "
+        f"{len(duplicate_df)}"
+    )
+
+    print(
+        f"Duplicate rows removed: "
+        f"{removed}"
+    )
+
+    display_cols = [
+        SAMPLE_COL,
+        REGION_COL,
+        SEGMENT_COL,
+        START_COL,
+        END_COL,
+        TARGET_NAME_COL,
+        IDENTITY_COL,
+    ]
+
+    display_cols = [
+        col
+        for col in display_cols
+        if col in kept_duplicates.columns
+    ]
+
+    print(
+        "\nRows retained from duplicate groups:"
+    )
+
+    print(
+        kept_duplicates[
+            display_cols
+        ]
+        .head(50)
+        .to_string(
+            index=False
+        )
+    )
+
+    return pd.concat(
+        [
+            unique_df,
+            kept_duplicates,
+        ],
+        ignore_index=True,
+    )
+
+
+# =============================================================================
+# Path updates
+# =============================================================================
+
+def update_paths(
+    decision_df,
+    excel_df,
+):
+    """
+    Update Path for all rows belonging to changed samples.
+    """
+
+    if PATH_COL not in excel_df.columns:
+
+        print(
+            f"\nWarning: '{PATH_COL}' "
+            "not found. Path update skipped."
+        )
+
+        return excel_df
+
+    changed = (
+        decision_df.loc[
+            decision_df[
+                "further_action"
+            ].isin(
+                ACTIONABLE_ACTIONS
+            )
+            &
+            (
+                decision_df[
+                    "__sample_key"
+                ]
+                != ""
+            )
+        ]
+        .copy()
+    )
+
+    if changed.empty:
+
+        print(
+            "\nNo changed samples. "
+            "Path values unchanged."
+        )
+
+        return excel_df
+
+    print("\n" + "=" * 80)
+    print("PATH UPDATE SUMMARY")
+    print("=" * 80)
+
+    updated_samples = 0
+    updated_rows = 0
+
+    for sample_key, rows in changed.groupby(
+        "__sample_key",
+        sort=False,
+    ):
+
+        paths = (
+            rows[
+                "fasta_path"
+            ]
+            .loc[
+                rows[
+                    "fasta_path"
+                ]
+                != ""
+            ]
+            .drop_duplicates()
+            .tolist()
+        )
+
+        if not paths:
+
+            print(
+                f"Warning: {sample_key} "
+                "has no fasta_path."
+            )
+
+            continue
+
+        path = paths[0]
+
+        if len(paths) > 1:
+
+            print(
+                f"Warning: {sample_key} "
+                "has multiple fasta_path values. "
+                f"Using: {path}"
+            )
+
+        mask = (
+            excel_df[
+                "__sample_key"
+            ]
+            == sample_key
+        )
+
+        count = int(
+            mask.sum()
+        )
+
+        if count == 0:
+            continue
+
+        excel_df.loc[
+            mask,
+            PATH_COL,
+        ] = path
+
+        updated_samples += 1
+        updated_rows += count
+
+    print(
+        f"Samples updated: "
+        f"{updated_samples}"
+    )
+
+    print(
+        f"Rows updated: "
+        f"{updated_rows}"
+    )
+
+    return excel_df
+
+
+# =============================================================================
+# Main
+# =============================================================================
 
 def main():
+
     parser = argparse.ArgumentParser(
         description=(
-            "Fast pandas update of annotation Excel using decision summary. "
-            "Handles remove_from_sample and add_to_sample/replace actions."
+            "Update annotation Excel from a decision summary. "
+            "Supports remove, add and replace actions, resolves "
+            "duplicate coordinate annotations by keeping the highest "
+            "% identity, and updates Path for changed samples."
         )
     )
 
     parser.add_argument(
         "--decision-summary",
         required=True,
-        help="Path to final decision summary TSV/CSV/XLSX file.",
+        help=(
+            "Decision summary TSV, CSV, "
+            "XLSX, or XLS."
+        ),
     )
 
     parser.add_argument(
         "--input-excel",
         required=True,
-        help="Input Excel file.",
+        help=(
+            "Input annotation Excel file."
+        ),
     )
 
     parser.add_argument(
@@ -1008,113 +1925,214 @@ def main():
         default=None,
         help=(
             "Output Excel file. "
-            "If omitted, writes next to input as '<input>.updated.xlsx'."
+            "Default: <input>.updated.xlsx"
         ),
     )
 
     parser.add_argument(
         "--sheet-name",
         default=0,
-        help="Excel sheet name or index to read. Default: first sheet.",
+        help=(
+            "Excel sheet name or index. "
+            "Default: first sheet."
+        ),
     )
 
     args = parser.parse_args()
 
-    input_excel = Path(args.input_excel)
+    input_excel = Path(
+        args.input_excel
+    )
 
-    if args.output_excel is None:
-        output_excel = make_output_excel_path(input_excel)
-    else:
-        output_excel = Path(args.output_excel)
+    output_excel = (
+        Path(
+            args.output_excel
+        )
+        if args.output_excel
+        else make_output_path(
+            input_excel
+        )
+    )
 
-    print("\n[1] Loading decision summary...")
-    decision_df = read_decision_summary(args.decision_summary)
-    decision_df = standardize_decision_columns(decision_df)
+    sheet_name = (
+        args.sheet_name
+    )
 
-    print("[2] Loading Excel annotation file...")
-    sheet_name = args.sheet_name
+    if (
+        isinstance(
+            sheet_name,
+            str,
+        )
+        and sheet_name.isdigit()
+    ):
+        sheet_name = int(
+            sheet_name
+        )
 
-    if isinstance(sheet_name, str) and sheet_name.isdigit():
-        sheet_name = int(sheet_name)
+    # -----------------------------------------------------------------
+    # Load decision summary
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[1] Loading decision summary..."
+    )
+
+    decision_df = (
+        read_decision_summary(
+            args.decision_summary
+        )
+    )
+
+    decision_df = (
+        standardize_decision_columns(
+            decision_df
+        )
+    )
+
+    decision_df = (
+        normalize_decisions(
+            decision_df
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # Load Excel
+    # -----------------------------------------------------------------
+
+    print(
+        "[2] Loading Excel..."
+    )
 
     excel_df = read_excel_sheet(
         args.input_excel,
         sheet_name=sheet_name,
     )
 
-    validate_excel_columns(excel_df)
-
-    print("[3] Preparing normalized keys and coordinates...")
-
-    decision_df["further_action"] = (
-        decision_df["further_action"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.lower()
+    validate_excel_columns(
+        excel_df
     )
 
-    decision_df["__sample_key"] = normalize_decision_sample_series(
-        decision_df["sample"]
+    # -----------------------------------------------------------------
+    # Normalize only workflow-critical columns
+    # -----------------------------------------------------------------
+
+    print(
+        "[3] Normalizing matching columns..."
     )
 
-    excel_df["__sample_key"] = normalize_excel_sample_series(
-        excel_df[EXCEL_SAMPLE_COL]
+    excel_df = normalize_excel(
+        excel_df
     )
 
-    excel_df["__start_int"] = normalize_excel_coord_series(
-        excel_df[EXCEL_START_COL]
+    # Stable reference before modifications.
+    excel_source_df = (
+        excel_df.copy()
     )
 
-    excel_df["__end_int"] = normalize_excel_coord_series(
-        excel_df[EXCEL_END_COL]
+    report_matching_summary(
+        decision_df,
+        excel_df,
     )
 
-    # Keep a stable copy of the original Excel values after helper columns
-    # are created. This is used for copying Contig, Extraction status,
-    # and Population into newly added rows. Path intentionally remains blank.
-    excel_source_df = excel_df.copy()
+    # -----------------------------------------------------------------
+    # Validate action names
+    # -----------------------------------------------------------------
 
-    report_matching_summary(decision_df, excel_df)
-
-    action_df = decision_df[
-        ~decision_df["further_action"].isin(NO_ACTIONS)
-    ].copy()
-
-    print("\n" + "=" * 80)
-    print("ACTION SUMMARY")
-    print("=" * 80)
-    print(f"Decision rows requiring action: {len(action_df)}")
-
-    known_actions = ADD_ACTIONS | REMOVE_ACTIONS | REPLACE_ACTIONS | NO_ACTIONS
+    known_actions = (
+        NO_ACTIONS
+        | ACTIONABLE_ACTIONS
+    )
 
     unknown_actions = sorted(
-        set(decision_df["further_action"].unique()) - known_actions
+        set(
+            decision_df[
+                "further_action"
+            ]
+        )
+        - known_actions
     )
 
     if unknown_actions:
+
         print(
-            "\nWarning: these further_action values are not handled and will be skipped:"
+            "\nWarning: unknown actions "
+            "will be skipped:"
         )
+
         for action in unknown_actions:
-            print(f"  - {action}")
+            print(
+                f"  - {action}"
+            )
 
-    print("\n[4] Applying removals...")
-    excel_df = apply_removals(action_df, excel_df)
+    # -----------------------------------------------------------------
+    # Removals
+    # -----------------------------------------------------------------
 
-    print("\n[5] Applying add/replacement actions...")
-    excel_df = apply_adds_and_replacements(
-        action_df=action_df,
-        excel_df=excel_df,
-        excel_source_df=excel_source_df,
+    print(
+        "\n[4] Applying removals..."
     )
 
-    print("\n[6] Sorting output...")
+    excel_df = apply_removals(
+        decision_df,
+        excel_df,
+    )
+
+    # -----------------------------------------------------------------
+    # Adds and replacements
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[5] Applying adds/replacements..."
+    )
+
+    excel_df = (
+        apply_adds_and_replacements(
+            decision_df,
+            excel_df,
+            excel_source_df,
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # Resolve duplicates
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[6] Resolving duplicate annotations..."
+    )
+
+    excel_df = (
+        remove_duplicate_annotations_by_identity(
+            excel_df
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # Update paths
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[7] Updating paths..."
+    )
+
+    excel_df = update_paths(
+        decision_df,
+        excel_df,
+    )
+
+    # -----------------------------------------------------------------
+    # Final sort
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[8] Sorting output..."
+    )
 
     sort_cols = [
-        col for col in [
-            EXCEL_SAMPLE_COL,
-            EXCEL_REGION_COL,
+        col
+        for col in [
+            SAMPLE_COL,
+            REGION_COL,
             "__start_int",
             "__end_int",
         ]
@@ -1122,32 +2140,55 @@ def main():
     ]
 
     if sort_cols:
-        excel_df = excel_df.sort_values(
-            by=sort_cols,
-            kind="stable",
-        ).reset_index(drop=True)
 
-    helper_cols = [
-        "__sample_key",
-        "__start_int",
-        "__end_int",
-    ]
+        excel_df = (
+            excel_df.sort_values(
+                by=sort_cols,
+                kind="stable",
+            )
+            .reset_index(
+                drop=True
+            )
+        )
 
-    excel_df = excel_df.drop(
-        columns=[col for col in helper_cols if col in excel_df.columns]
+    # -----------------------------------------------------------------
+    # Remove internal helper columns
+    # -----------------------------------------------------------------
+
+    excel_df = (
+        excel_df.drop(
+            columns=[
+                "__sample_key",
+                "__start_int",
+                "__end_int",
+            ],
+            errors="ignore",
+        )
     )
 
-    print("[7] Writing output Excel...")
-    output_excel.parent.mkdir(parents=True, exist_ok=True)
+    # -----------------------------------------------------------------
+    # Write output
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[9] Writing output..."
+    )
+
+    output_excel.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     excel_df.to_excel(
         output_excel,
-        header=True,
         index=False,
         na_rep="",
     )
 
-    print(f"\nWrote updated Excel to: {output_excel}")
+    print(
+        f"\nWrote updated Excel to:\n"
+        f"{output_excel}"
+    )
 
 
 if __name__ == "__main__":
