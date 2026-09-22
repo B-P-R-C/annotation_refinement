@@ -660,6 +660,7 @@ rule enrich_vdj_insights:
         vdj_output=lambda wc: RUNS[wc.ref]["vdj_insights_path"],
         species=lambda wc: RUNS[wc.ref].get("species", "Homo sapiens"),
         receptor_type=lambda wc: RUNS[wc.ref].get("receptor_type", "TR"),
+        vdj_config=lambda wc: RUNS[wc.ref].get("vdj_insights_config"),
         vdj_source="VDJ-Insights",
     threads: 4
     conda:
@@ -673,7 +674,7 @@ rule enrich_vdj_insights:
             --output {output} \
             --species '{params.species}' \
             --receptor-type {params.receptor_type} \
-            --config "/mnt/CGR_Analyse/HPRC_TCR_Manuscript/VDJ-Insights-results/Macaque_TCR_27-07/tmp/config/config.yaml" \
+            --config {params.vdj_config} \
             --threads {threads}
         """
 
