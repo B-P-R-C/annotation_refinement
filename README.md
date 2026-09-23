@@ -20,11 +20,17 @@ Define each reference under the `references` key and provide the required paths 
 
 ```yaml
 references:
-  reference_name:
-    reference_path: "/path/to/reference/files"
-    sample_fasta_path: "/path/to/vdj-insight/region"
-    sample_bed_path: "/path/to/vdj-insight/BED"
-    excel_input: "/path/to/vdj_insight_annotation_report_all.xlsx"
+  Name_of_Reference:
+    reference_path: "/path/to/references"
+    vdj_insights_path: "/path/to/VDJ-Insights"
+    vdj_insights_source: "/path/to/VDJ-Insights_results"
+    constant_library: "/path/to/VDJ-Insights/library_constant.fasta"
+    species: "Species"
+    receptor_type: "TR"
+    sample_fasta_path: "/path/to/VDJ-Insights/region"
+    sample_bed_path: "/path/to/VDJ-Insights/BED"
+    excel_input: "/path/to/vdj_insight_excel_report.xlsx"
+
 ```
 
 Multiple reference entries may be supplied. Each entry has its own reference, sample, and Excel inputs and produces an independent final report.
@@ -34,15 +40,18 @@ Multiple reference entries may be supplied. Each entry has its own reference, sa
 | Field               | Description                                                                                                                                  |
 |---------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
 | `reference_path`    | Directory containing reference FASTA and BED files.                                                                                          |
+| `vdj_insights_path` | VDJ-Insights directory for running scripts.                                                                                     |
+| `vdj_insights_source` | Existing VDJ-Insights result directory used for enrichment.                                                                                     |
+| `constant_library`  | Optional IMGT constant-region FASTA containing exon records. Including `EX1` within the C-region names to show which exons are reperesented. |
+| `species`           | Species name used by the VDJ-Insights functionality and CDR modules.                                                                         |
+| `receptor_type`     | VDJ-Insights receptor type: `TR` or `IG`.                                                                                                    |
 | `sample_fasta_path` | Directory containing VDJ-Insight extracted-region FASTA files.                                                                               |
 | `sample_bed_path`   | Directory containing the matching extracted-region BED files.                                                                                |
 | `excel_input`       | VDJ-Insight Excel annotation report to refine. The first worksheet is used.                                                                  |
-| `vdj_insights_path` | Existing VDJ-Insights run directory used for enrichment.                                                                                     |
-| `species`           | Species name used by the VDJ-Insights functionality and CDR modules.                                                                         |
-| `receptor_type`     | VDJ-Insights receptor type: `TR` or `IG`.                                                                                                    |
-| `constant_library`  | Optional IMGT constant-region FASTA containing exon records. Including `EX1` within the C-region names to show which exons are reperesented. |
 
-If `library/library_constant.fasta` exists below `vdj_insights_path`, constant
+
+
+If `library/library_constant.fasta` exists below `vdj_insights_source`, constant
 segments (`Segment == C`) are matched against exon-spliced IMGT constant
 alleles. The report includes `Target constant merged sequence` and
 `Library constant merged sequence`, containing the merged exon sequences used
@@ -171,7 +180,6 @@ Key outputs are:
 - `<reference>_final_decision_summary.tsv`: region-level decisions for a reference combined into a single table.
 - `<reference>_annotation_report_all.xlsx`: the refined Excel report and the final output of the workflow.
 
-The workflow does not currently generate final BED annotations. The grouped BED and FASTA files under `results/validate/` are validation artifacts, whereas the updated Excel workbook constitutes the applied final annotation output.
 
 ## Alignment calls and decisions
 
@@ -194,24 +202,3 @@ The grouping stage translates supported discrepancy calls into actions:
 | Gene belongs to a flanking-gene family | Any | `same_as_flanking` |
 | Any other combination | Any | `no_action` |
 
-## Repository structure
-
-```text
-annotation_refinement.smk   Main workflow
-config/config.yaml          Configuration template
-envs/                       Conda environments used by rules
-scripts/                    Comparison, alignment, grouping, and update tools
-```
-
-## Developer checks
-
-The naming logic has regression tests for reverse-complement handling,
-negative-strand constant exons, and alignment metrics. Run them from the
-repository directory with:
-
-```bash
-pytest -q tests
-```
-
-The workflow also validates required configuration fields and the receptor
-type before discovering input files.
