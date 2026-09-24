@@ -1,12 +1,11 @@
 references:
-  GCF_009914755.1:
+  Name_of_Reference:
     reference_path: "/path/to/references"
-    vdj_insights_path: "/path/to/VDJ-Insights/results"
-    vdj_insights_config: "/path/to/VDJ-Insights/tmp/config.yaml"
-    constant_library: "/path/to/constant-regions/library.fasta"
-    species: "Species of subject"
-    receptor_type: "TR" # or IG
-    sample_fasta_path: "/path/to/sample/region/fasta/files"
-    sample_bed_path: "/path/to/sample/region/BED/files"
-    excel_input: "/path/to/VDJ-Insights/annotation/annotation_report_all.xlsx"
-    
+    vdj_insights_path: "/path/to/VDJ-Insights"
+    vdj_insights_source: "/path/to/VDJ-Insights_results"
+    constant_library: "/path/to/library_constant.fasta"
+    species: "Species"
+    receptor_type: "TR"
+    sample_fasta_path: "/path/to/fasta"
+    sample_bed_path: "/path/to/BED"
+    excel_input: "/path/to/vdj_insight_excel_report.xlsx"

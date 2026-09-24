@@ -657,14 +657,21 @@ rule enrich_vdj_insights:
     output:
         "results/validate/{ref}_annotation_report_all_refined.xlsx"
     params:
-        vdj_output=lambda wc: RUNS[wc.ref]["vdj_insights_path"],
+        vdj_output=lambda wc: RUNS[wc.ref]["vdj_insights_source"],
         species=lambda wc: RUNS[wc.ref].get("species", "Homo sapiens"),
         receptor_type=lambda wc: RUNS[wc.ref].get("receptor_type", "TR"),
-        vdj_config=lambda wc: RUNS[wc.ref].get("vdj_insights_config"),
-        vdj_source="VDJ-Insights",
+        vdj_config=lambda wc: os.path.join(
+            RUNS[wc.ref]["vdj_insights_source"],
+            "tmp/config/config.yaml"
+        ),
+        vdj_source=lambda wc: RUNS[wc.ref]["vdj_insights_path"],
     threads: 4
     conda:
-        "VDJ-Insights/vdj_insights/envs/vdj-insights_env.yaml"
+        lambda wc: os.path.join(
+            RUNS[wc.ref]["vdj_insights_path"],
+            "vdj_insights/envs/vdj-insights_env.yaml"
+        )
+    log: "results/validate/{ref}_annotation_report_final.log"
     shell:
         """
         python scripts/enrich_vdj_insights.py \
@@ -675,7 +682,7 @@ rule enrich_vdj_insights:
             --species '{params.species}' \
             --receptor-type {params.receptor_type} \
             --config {params.vdj_config} \
-            --threads {threads}
+            --threads {threads} 2> {log}
         """
 
 
