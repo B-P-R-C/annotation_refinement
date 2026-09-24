@@ -628,7 +628,7 @@ rule apply_naming_logic:
     output:
         "results/validate/{ref}_annotation_report_all_named.xlsx"
     params:
-        library=lambda wc: str(Path(RUNS[wc.ref]["vdj_insights_path"]) / "library" / "library.fasta"),
+        library=lambda wc: str(Path(RUNS[wc.ref]["vdj_insights_source"]) / "library" / "library.fasta"),
         constant_library=lambda wc: RUNS[wc.ref].get("constant_library", ""),
         constant_library_arg=lambda wc: (
             f"--constant-library {RUNS[wc.ref]['constant_library']}"
