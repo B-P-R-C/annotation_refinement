@@ -412,6 +412,23 @@ DIFFERENCE_OUTPUTS = sorted(
     }
 )
 
+def sample_tracking_files(wildcards):
+    subset = df[df["ref"] == wildcards.ref]
+
+    if subset.empty:
+        raise ValueError(
+            f"No samples found for reference {wildcards.ref}"
+        )
+
+    return [
+        (
+            f"results/analysis/{row.ref}_{row.region}/"
+            f"{row.sample}_{row.ref}_{row.region}/"
+            "samples_files.txt"
+        )
+        for row in subset.itertuples(index=False)
+    ]
+
 # --------------------------------------------------------------------
 # Wildcard constraints
 # --------------------------------------------------------------------
@@ -452,10 +469,8 @@ rule differences_vs_ref:
         ref_fa=reference_fasta,
         ref_bed=reference_bed,
     output:
-        (
-            "results/analysis/{ref}_{region}/"
-            "{sample}_{ref}_{region}/cases_summary.tsv"
-        )
+        cases_summary = "results/analysis/{ref}_{region}/{sample}_{ref}_{region}/cases_summary.tsv",
+        samples_files = "results/analysis/{ref}_{region}/{sample}_{ref}_{region}/samples_files.txt"
     params:
         outdir=(
             "results/analysis/{ref}_{region}/"
@@ -476,6 +491,12 @@ rule differences_vs_ref:
             --ref {wildcards.ref} \
             --region {wildcards.region} \
             --out-dir {params.outdir}
+        
+        printf "%s\\t%s\\t%s\\n" \
+            "{wildcards.sample}" \
+            "{wildcards.ref}" \
+            "{wildcards.region}" \
+            > {output.samples_files} > {output.samples_files}
         """
 
 
@@ -497,7 +518,7 @@ rule copy_samples:
 
 rule blastn_subjects:
     input:
-        rules.differences_vs_ref.output
+        rules.differences_vs_ref.output.cases_summary
     output:
         blast=(
             "results/analysis/{ref}_{region}/"
@@ -561,7 +582,7 @@ rule combine_alignment_results:
     input:
         blast=rules.blastn_subjects.output.blast,
         needle=rules.needle_fallback.output,
-        candidates=rules.differences_vs_ref.output,
+        candidates=rules.differences_vs_ref.output.cases_summary,
     output:
         (
             "results/analysis/{ref}_{region}/"
@@ -605,18 +626,30 @@ rule combine_discripency_summares:
         awk 'NR == 1 || FNR > 1' {input} > {output}
         """
 
+rule ran_samples:
+    input:
+        sample_tracking_files
+    output:
+        "results/validate/{ref}_sample_list.txt"
+    shell:
+        """
+        printf "sample\\tref\\tregion\\n" > {output}
+        cat {input} >> {output}
+        """
 
 rule writing_excel:
     input:
         decision=rules.combine_discripency_summares.output,
         excel=reference_excel,
+        samples=rules.ran_samples.output,
     output:
         temp("results/validate/{ref}_annotation_report_all.xlsx")
     shell:
         """
-        python scripts/apply_decisions_excel.py \
+        python scripts/apply_decisions_excel2.py \
             --decision-summary {input.decision} \
             --input-excel {input.excel} \
+            --sample-list {input.samples} \
             --output-excel {output}
         """
 
