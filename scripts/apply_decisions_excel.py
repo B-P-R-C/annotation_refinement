@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ver 0.0.20
+# ver 0.0.21
 # Giang Le
 # Susan Ott
 
@@ -131,6 +131,68 @@ def read_decision_summary(path):
     raise ValueError(
         f"Unsupported decision-summary file type: {path}"
     )
+
+
+def read_sample_list(path):
+    """
+    Read sample/ref/region TSV produced from discovered FASTA/BED files.
+    """
+
+    path = Path(path)
+
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Sample list does not exist: {path}"
+        )
+
+    df = pd.read_csv(
+        path,
+        sep="\t",
+        dtype=str,
+    ).fillna("")
+
+    required = {
+        "sample",
+        "ref",
+        "region",
+    }
+
+    missing = required - set(df.columns)
+
+    if missing:
+        raise ValueError(
+            "Sample list is missing required column(s): "
+            + ", ".join(
+                sorted(missing)
+            )
+        )
+
+    df["sample"] = (
+        df["sample"]
+        .astype(str)
+        .str.strip()
+    )
+
+    df["ref"] = (
+        df["ref"]
+        .astype(str)
+        .str.strip()
+    )
+
+    df["region"] = (
+        df["region"]
+        .astype(str)
+        .str.strip()
+        .str.upper()
+    )
+
+    df["__sample_key"] = (
+        normalize_sample_series(
+            df["sample"]
+        )
+    )
+
+    return df
 
 
 def read_excel_sheet(
@@ -522,7 +584,6 @@ def normalize_excel(df):
         errors="coerce",
     ).astype("Int64")
 
-    # Make final output coordinates consistent too.
     df[START_COL] = (
         df["__start_int"]
     )
@@ -593,6 +654,192 @@ def normalize_decisions(df):
     )
 
     return df
+
+
+# =============================================================================
+# Sample-list filtering
+# =============================================================================
+
+def filter_excel_to_sample_list(
+    excel_df,
+    sample_list_df,
+):
+    """
+    Retain only Excel rows whose normalized sample + region
+    occur in the discovered FASTA/BED sample list.
+    """
+
+    print("\n" + "=" * 80)
+    print("SAMPLE LIST FILTER")
+    print("=" * 80)
+
+    if REGION_COL not in excel_df.columns:
+        raise ValueError(
+            f"Input Excel must contain '{REGION_COL}' "
+            "when --sample-list is supplied."
+        )
+
+    allowed = (
+        sample_list_df[
+            [
+                "__sample_key",
+                "region",
+            ]
+        ]
+        .drop_duplicates()
+        .rename(
+            columns={
+                "region": REGION_COL,
+            }
+        )
+    )
+
+    # Remove empty keys because they should never match.
+    allowed = (
+        allowed.loc[
+            (
+                allowed["__sample_key"] != ""
+            )
+            &
+            (
+                allowed[REGION_COL] != ""
+            )
+        ]
+        .copy()
+    )
+
+    if allowed.empty:
+        raise ValueError(
+            "Sample list contains no valid sample/region combinations."
+        )
+
+    before_rows = len(excel_df)
+
+    before_sample_regions = (
+        excel_df[
+            [
+                "__sample_key",
+                REGION_COL,
+            ]
+        ]
+        .drop_duplicates()
+    )
+
+    excel_df = (
+        excel_df.merge(
+            allowed.assign(
+                __keep_from_sample_list=True
+            ),
+            on=[
+                "__sample_key",
+                REGION_COL,
+            ],
+            how="left",
+        )
+    )
+
+    keep_mask = (
+        excel_df[
+            "__keep_from_sample_list"
+        ]
+        .fillna(False)
+        .eq(True)
+    )
+
+    removed_df = (
+        excel_df.loc[
+            ~keep_mask
+        ]
+        .copy()
+    )
+
+    excel_df = (
+        excel_df.loc[
+            keep_mask
+        ]
+        .drop(
+            columns=[
+                "__keep_from_sample_list",
+            ]
+        )
+        .copy()
+    )
+
+    after_rows = len(excel_df)
+
+    after_sample_regions = (
+        excel_df[
+            [
+                "__sample_key",
+                REGION_COL,
+            ]
+        ]
+        .drop_duplicates()
+    )
+
+    print(
+        f"Allowed sample/region combinations: "
+        f"{len(allowed)}"
+    )
+
+    print(
+        f"Excel sample/region combinations before: "
+        f"{len(before_sample_regions)}"
+    )
+
+    print(
+        f"Excel sample/region combinations retained: "
+        f"{len(after_sample_regions)}"
+    )
+
+    print(
+        f"Excel rows before: "
+        f"{before_rows}"
+    )
+
+    print(
+        f"Excel rows retained: "
+        f"{after_rows}"
+    )
+
+    print(
+        f"Excel rows removed: "
+        f"{before_rows - after_rows}"
+    )
+
+    if not removed_df.empty:
+
+        display_cols = [
+            SAMPLE_COL,
+            REGION_COL,
+        ]
+
+        display_cols = [
+            col
+            for col in display_cols
+            if col in removed_df.columns
+        ]
+
+        removed_pairs = (
+            removed_df[
+                display_cols
+            ]
+            .drop_duplicates()
+        )
+
+        print(
+            "\nFirst 20 removed sample/region combinations:"
+        )
+
+        print(
+            removed_pairs
+            .head(20)
+            .to_string(
+                index=False
+            )
+        )
+
+    return excel_df
 
 
 # =============================================================================
@@ -1633,7 +1880,6 @@ def remove_duplicate_annotations_by_identity(
 
         return excel_df
 
-    # Rows that are not duplicated never need sorting.
     unique_df = (
         excel_df.loc[
             ~duplicate_mask
@@ -1897,9 +2143,10 @@ def main():
     parser = argparse.ArgumentParser(
         description=(
             "Update annotation Excel from a decision summary. "
-            "Supports remove, add and replace actions, resolves "
-            "duplicate coordinate annotations by keeping the highest "
-            "% identity, and updates Path for changed samples."
+            "Only sample/region combinations found in the supplied "
+            "sample list are retained. Supports remove, add and replace "
+            "actions, resolves duplicate coordinate annotations by keeping "
+            "the highest % identity, and updates Path for changed samples."
         )
     )
 
@@ -1909,6 +2156,16 @@ def main():
         help=(
             "Decision summary TSV, CSV, "
             "XLSX, or XLS."
+        ),
+    )
+
+    parser.add_argument(
+        "--sample-list",
+        required=True,
+        help=(
+            "TSV containing sample, ref, and region columns. "
+            "Only sample/region combinations in this file "
+            "will be retained in the output Excel."
         ),
     )
 
@@ -1996,11 +2253,35 @@ def main():
     )
 
     # -----------------------------------------------------------------
+    # Load sample list
+    # -----------------------------------------------------------------
+
+    print(
+        "[2] Loading sample list..."
+    )
+
+    sample_list_df = (
+        read_sample_list(
+            args.sample_list
+        )
+    )
+
+    print(
+        f"Sample-list rows: "
+        f"{len(sample_list_df)}"
+    )
+
+    print(
+        f"Unique sample/region combinations: "
+        f"{len(sample_list_df[['__sample_key', 'region']].drop_duplicates())}"
+    )
+
+    # -----------------------------------------------------------------
     # Load Excel
     # -----------------------------------------------------------------
 
     print(
-        "[2] Loading Excel..."
+        "[3] Loading Excel..."
     )
 
     excel_df = read_excel_sheet(
@@ -2013,18 +2294,33 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Normalize only workflow-critical columns
+    # Normalize workflow-critical columns
     # -----------------------------------------------------------------
 
     print(
-        "[3] Normalizing matching columns..."
+        "[4] Normalizing matching columns..."
     )
 
     excel_df = normalize_excel(
         excel_df
     )
 
-    # Stable reference before modifications.
+    # -----------------------------------------------------------------
+    # Retain only samples/regions found from FASTA + BED
+    # -----------------------------------------------------------------
+
+    print(
+        "[5] Filtering Excel using sample list..."
+    )
+
+    excel_df = (
+        filter_excel_to_sample_list(
+            excel_df,
+            sample_list_df,
+        )
+    )
+
+    # Stable reference after filtering, before decision modifications.
     excel_source_df = (
         excel_df.copy()
     )
@@ -2069,7 +2365,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[4] Applying removals..."
+        "\n[6] Applying removals..."
     )
 
     excel_df = apply_removals(
@@ -2082,7 +2378,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[5] Applying adds/replacements..."
+        "\n[7] Applying adds/replacements..."
     )
 
     excel_df = (
@@ -2098,7 +2394,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[6] Resolving duplicate annotations..."
+        "\n[8] Resolving duplicate annotations..."
     )
 
     excel_df = (
@@ -2112,7 +2408,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[7] Updating paths..."
+        "\n[9] Updating paths..."
     )
 
     excel_df = update_paths(
@@ -2125,7 +2421,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[8] Sorting output..."
+        "\n[10] Sorting output..."
     )
 
     sort_cols = [
@@ -2171,7 +2467,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[9] Writing output..."
+        "\n[11] Writing output..."
     )
 
     output_excel.parent.mkdir(

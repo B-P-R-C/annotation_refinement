@@ -646,7 +646,7 @@ rule writing_excel:
         temp("results/validate/{ref}_annotation_report_all.xlsx")
     shell:
         """
-        python scripts/apply_decisions_excel2.py \
+        python scripts/apply_decisions_excel.py \
             --decision-summary {input.decision} \
             --input-excel {input.excel} \
             --sample-list {input.samples} \
