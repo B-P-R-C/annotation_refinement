@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ver 0.0.21
+# ver 0.0.23
 # Giang Le
 # Susan Ott
 
@@ -91,6 +91,12 @@ ACTIONABLE_ACTIONS = (
     | REMOVE_ACTIONS
     | REPLACE_ACTIONS
 )
+
+
+PROTECTED_REMOVE_DIFF_TAGS = {
+    "replace>insert",
+    "replace>delete",
+}
 
 
 # =============================================================================
@@ -349,6 +355,13 @@ def standardize_decision_columns(df):
             [
                 "fasta_path",
                 "fasta path",
+            ],
+            False,
+        ),
+        "diff_tag": (
+            [
+                "diff_tag",
+                "diff tag",
             ],
             False,
         ),
@@ -653,6 +666,13 @@ def normalize_decisions(df):
         )
     )
 
+    df["diff_tag"] = (
+        clean_text_series(
+            df["diff_tag"]
+        )
+        .str.lower()
+    )
+
     return df
 
 
@@ -694,7 +714,6 @@ def filter_excel_to_sample_list(
         )
     )
 
-    # Remove empty keys because they should never match.
     allowed = (
         allowed.loc[
             (
@@ -838,6 +857,259 @@ def filter_excel_to_sample_list(
                 index=False
             )
         )
+
+    return excel_df
+
+
+# =============================================================================
+# Path updates
+# =============================================================================
+
+def update_paths_from_decision_summary(
+    decision_df,
+    excel_df,
+):
+    """
+    Update Path for retained Excel rows using fasta_path
+    from the decision summary.
+
+    Matching rule:
+      normalized sample + region
+
+    Path updating is independent of further_action.
+
+    For each retained Excel sample/region combination:
+      - find matching decision-summary rows
+      - collect non-empty fasta_path values
+      - if exactly one path exists, use it
+      - if multiple paths exist, warn and use the first
+      - if no path exists, leave the current Path unchanged
+    """
+
+    if PATH_COL not in excel_df.columns:
+
+        print(
+            f"\nWarning: '{PATH_COL}' "
+            "not found. Path update skipped."
+        )
+
+        return excel_df
+
+    if REGION_COL not in excel_df.columns:
+
+        print(
+            f"\nWarning: '{REGION_COL}' "
+            "not found. Path update skipped."
+        )
+
+        return excel_df
+
+    print("\n" + "=" * 80)
+    print("PATH UPDATE FROM DECISION SUMMARY")
+    print("=" * 80)
+
+    # -----------------------------------------------------------------
+    # Build unique sample + region + fasta_path combinations
+    # from decision summary.
+    # -----------------------------------------------------------------
+
+    path_rows = (
+        decision_df.loc[
+            (
+                decision_df[
+                    "__sample_key"
+                ]
+                != ""
+            )
+            &
+            (
+                decision_df[
+                    "region"
+                ]
+                != ""
+            )
+            &
+            (
+                decision_df[
+                    "fasta_path"
+                ]
+                != ""
+            ),
+            [
+                "__sample_key",
+                "region",
+                "fasta_path",
+            ],
+        ]
+        .drop_duplicates()
+        .copy()
+    )
+
+    if path_rows.empty:
+
+        print(
+            "No valid sample/region/fasta_path "
+            "combinations found in decision summary."
+        )
+
+        return excel_df
+
+    # -----------------------------------------------------------------
+    # Determine retained Excel sample/region combinations.
+    # -----------------------------------------------------------------
+
+    excel_sample_regions = (
+        excel_df.loc[
+            (
+                excel_df[
+                    "__sample_key"
+                ]
+                != ""
+            )
+            &
+            (
+                excel_df[
+                    REGION_COL
+                ]
+                != ""
+            ),
+            [
+                "__sample_key",
+                REGION_COL,
+            ],
+        ]
+        .drop_duplicates()
+        .copy()
+    )
+
+    updated_sample_regions = 0
+    updated_rows = 0
+    missing_path_count = 0
+    multiple_path_count = 0
+
+    # -----------------------------------------------------------------
+    # Update each sample + region separately.
+    # -----------------------------------------------------------------
+
+    for _, excel_key in excel_sample_regions.iterrows():
+
+        sample_key = (
+            excel_key[
+                "__sample_key"
+            ]
+        )
+
+        region = (
+            excel_key[
+                REGION_COL
+            ]
+        )
+
+        sample_region_paths = (
+            path_rows.loc[
+                (
+                    path_rows[
+                        "__sample_key"
+                    ]
+                    == sample_key
+                )
+                &
+                (
+                    path_rows[
+                        "region"
+                    ]
+                    == region
+                ),
+                "fasta_path",
+            ]
+            .drop_duplicates()
+            .tolist()
+        )
+
+        if not sample_region_paths:
+
+            missing_path_count += 1
+
+            print(
+                f"Warning: {sample_key} / {region} "
+                "has no matching fasta_path in "
+                "decision summary. Existing Path retained."
+            )
+
+            continue
+
+        path = (
+            sample_region_paths[0]
+        )
+
+        if len(
+            sample_region_paths
+        ) > 1:
+
+            multiple_path_count += 1
+
+            print(
+                f"Warning: {sample_key} / {region} "
+                f"has {len(sample_region_paths)} different "
+                "fasta_path values. "
+                f"Using first: {path}"
+            )
+
+        mask = (
+            (
+                excel_df[
+                    "__sample_key"
+                ]
+                == sample_key
+            )
+            &
+            (
+                excel_df[
+                    REGION_COL
+                ]
+                == region
+            )
+        )
+
+        count = int(
+            mask.sum()
+        )
+
+        if count == 0:
+            continue
+
+        excel_df.loc[
+            mask,
+            PATH_COL,
+        ] = path
+
+        updated_sample_regions += 1
+        updated_rows += count
+
+    print(
+        f"Retained Excel sample/region combinations: "
+        f"{len(excel_sample_regions)}"
+    )
+
+    print(
+        f"Sample/region combinations updated: "
+        f"{updated_sample_regions}"
+    )
+
+    print(
+        f"Excel rows with Path updated: "
+        f"{updated_rows}"
+    )
+
+    print(
+        f"Sample/region combinations without fasta_path: "
+        f"{missing_path_count}"
+    )
+
+    print(
+        f"Sample/region combinations with multiple fasta_path values: "
+        f"{multiple_path_count}"
+    )
 
     return excel_df
 
@@ -1006,7 +1278,18 @@ def apply_removals(
     decision_df,
     excel_df,
 ):
-    """Apply remove_from_sample actions."""
+    """
+    Apply remove_from_sample actions.
+
+    Normally an Excel annotation is removed when the normalized sample,
+    start coordinate, and end coordinate match a remove_from_sample
+    decision.
+
+    Exception:
+      If diff_tag is replace>insert or replace>delete AND that same
+      sample/start/end coordinate already exists in Excel, the existing
+      Excel annotation is protected and is not removed.
+    """
 
     sub = decision_df[
         decision_df[
@@ -1061,12 +1344,21 @@ def apply_removals(
             "target_gene_coord for:"
         )
 
+        display_cols = [
+            "sample",
+            "target_gene_coord",
+            "diff_tag",
+        ]
+
+        display_cols = [
+            col
+            for col in display_cols
+            if col in invalid.columns
+        ]
+
         print(
             invalid[
-                [
-                    "sample",
-                    "target_gene_coord",
-                ]
+                display_cols
             ]
             .head(20)
             .to_string(
@@ -1096,6 +1388,177 @@ def apply_removals(
         sub["__remove_end"]
         .astype("Int64")
     )
+
+    # -----------------------------------------------------------------
+    # Protect replace>insert / replace>delete coordinates that already
+    # exist in Excel.
+    # -----------------------------------------------------------------
+
+    protected_count = 0
+
+    protected_candidates = (
+        sub[
+            sub[
+                "diff_tag"
+            ].isin(
+                PROTECTED_REMOVE_DIFF_TAGS
+            )
+        ]
+        .copy()
+    )
+
+    if not protected_candidates.empty:
+
+        existing_coordinates = (
+            excel_df[
+                [
+                    "__sample_key",
+                    "__start_int",
+                    "__end_int",
+                ]
+            ]
+            .dropna(
+                subset=[
+                    "__start_int",
+                    "__end_int",
+                ]
+            )
+            .drop_duplicates()
+            .rename(
+                columns={
+                    "__start_int":
+                        "__remove_start",
+                    "__end_int":
+                        "__remove_end",
+                }
+            )
+        )
+
+        protected_keys = (
+            protected_candidates[
+                [
+                    "__sample_key",
+                    "__remove_start",
+                    "__remove_end",
+                ]
+            ]
+            .merge(
+                existing_coordinates,
+                on=[
+                    "__sample_key",
+                    "__remove_start",
+                    "__remove_end",
+                ],
+                how="inner",
+            )
+            .drop_duplicates()
+        )
+
+        if not protected_keys.empty:
+
+            sub = (
+                sub.merge(
+                    protected_keys.assign(
+                        __protect_remove=True
+                    ),
+                    on=[
+                        "__sample_key",
+                        "__remove_start",
+                        "__remove_end",
+                    ],
+                    how="left",
+                )
+            )
+
+            protect_mask = (
+                sub[
+                    "__protect_remove"
+                ]
+                .fillna(False)
+                .eq(True)
+                &
+                sub[
+                    "diff_tag"
+                ].isin(
+                    PROTECTED_REMOVE_DIFF_TAGS
+                )
+            )
+
+            protected_count = int(
+                protect_mask.sum()
+            )
+
+            protected_rows = (
+                sub.loc[
+                    protect_mask,
+                    [
+                        "sample",
+                        "diff_tag",
+                        "target_gene_coord",
+                    ],
+                ]
+                .copy()
+            )
+
+            print("\n" + "=" * 80)
+            print("PROTECTED REMOVAL SUMMARY")
+            print("=" * 80)
+
+            print(
+                "Protected remove requests: "
+                f"{protected_count}"
+            )
+
+            if not protected_rows.empty:
+
+                print(
+                    "\nFirst 20 protected rows:"
+                )
+
+                print(
+                    protected_rows
+                    .head(20)
+                    .to_string(
+                        index=False
+                    )
+                )
+
+            sub = (
+                sub.loc[
+                    ~protect_mask
+                ]
+                .drop(
+                    columns=[
+                        "__protect_remove"
+                    ]
+                )
+                .copy()
+            )
+
+    if sub.empty:
+
+        print("\n" + "=" * 80)
+        print("REMOVAL SUMMARY")
+        print("=" * 80)
+
+        print(
+            "Removal requests remaining: 0"
+        )
+
+        print(
+            f"Protected removal requests: "
+            f"{protected_count}"
+        )
+
+        print(
+            "Excel rows removed: 0"
+        )
+
+        return excel_df
+
+    # -----------------------------------------------------------------
+    # Build normal removal keys.
+    # -----------------------------------------------------------------
 
     removal_keys = (
         sub[
@@ -1161,6 +1624,11 @@ def apply_removals(
     print(
         f"Removal requests: "
         f"{len(removal_keys)}"
+    )
+
+    print(
+        f"Protected removal requests: "
+        f"{protected_count}"
     )
 
     print(
@@ -2007,134 +2475,6 @@ def remove_duplicate_annotations_by_identity(
 
 
 # =============================================================================
-# Path updates
-# =============================================================================
-
-def update_paths(
-    decision_df,
-    excel_df,
-):
-    """
-    Update Path for all rows belonging to changed samples.
-    """
-
-    if PATH_COL not in excel_df.columns:
-
-        print(
-            f"\nWarning: '{PATH_COL}' "
-            "not found. Path update skipped."
-        )
-
-        return excel_df
-
-    changed = (
-        decision_df.loc[
-            decision_df[
-                "further_action"
-            ].isin(
-                ACTIONABLE_ACTIONS
-            )
-            &
-            (
-                decision_df[
-                    "__sample_key"
-                ]
-                != ""
-            )
-        ]
-        .copy()
-    )
-
-    if changed.empty:
-
-        print(
-            "\nNo changed samples. "
-            "Path values unchanged."
-        )
-
-        return excel_df
-
-    print("\n" + "=" * 80)
-    print("PATH UPDATE SUMMARY")
-    print("=" * 80)
-
-    updated_samples = 0
-    updated_rows = 0
-
-    for sample_key, rows in changed.groupby(
-        "__sample_key",
-        sort=False,
-    ):
-
-        paths = (
-            rows[
-                "fasta_path"
-            ]
-            .loc[
-                rows[
-                    "fasta_path"
-                ]
-                != ""
-            ]
-            .drop_duplicates()
-            .tolist()
-        )
-
-        if not paths:
-
-            print(
-                f"Warning: {sample_key} "
-                "has no fasta_path."
-            )
-
-            continue
-
-        path = paths[0]
-
-        if len(paths) > 1:
-
-            print(
-                f"Warning: {sample_key} "
-                "has multiple fasta_path values. "
-                f"Using: {path}"
-            )
-
-        mask = (
-            excel_df[
-                "__sample_key"
-            ]
-            == sample_key
-        )
-
-        count = int(
-            mask.sum()
-        )
-
-        if count == 0:
-            continue
-
-        excel_df.loc[
-            mask,
-            PATH_COL,
-        ] = path
-
-        updated_samples += 1
-        updated_rows += count
-
-    print(
-        f"Samples updated: "
-        f"{updated_samples}"
-    )
-
-    print(
-        f"Rows updated: "
-        f"{updated_rows}"
-    )
-
-    return excel_df
-
-
-# =============================================================================
 # Main
 # =============================================================================
 
@@ -2144,9 +2484,11 @@ def main():
         description=(
             "Update annotation Excel from a decision summary. "
             "Only sample/region combinations found in the supplied "
-            "sample list are retained. Supports remove, add and replace "
-            "actions, resolves duplicate coordinate annotations by keeping "
-            "the highest % identity, and updates Path for changed samples."
+            "sample list are retained. Path is updated from fasta_path "
+            "in the decision summary immediately after sample filtering. "
+            "Supports remove, add and replace actions, and resolves "
+            "duplicate coordinate annotations by keeping the highest "
+            "% identity."
         )
     )
 
@@ -2320,7 +2662,23 @@ def main():
         )
     )
 
-    # Stable reference after filtering, before decision modifications.
+    # -----------------------------------------------------------------
+    # Update Path from decision summary
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[6] Updating paths from decision summary..."
+    )
+
+    excel_df = (
+        update_paths_from_decision_summary(
+            decision_df,
+            excel_df,
+        )
+    )
+
+    # Stable reference after filtering and path update,
+    # before decision modifications.
     excel_source_df = (
         excel_df.copy()
     )
@@ -2365,7 +2723,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[6] Applying removals..."
+        "\n[7] Applying removals..."
     )
 
     excel_df = apply_removals(
@@ -2378,7 +2736,7 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[7] Applying adds/replacements..."
+        "\n[8] Applying adds/replacements..."
     )
 
     excel_df = (
@@ -2394,26 +2752,13 @@ def main():
     # -----------------------------------------------------------------
 
     print(
-        "\n[8] Resolving duplicate annotations..."
+        "\n[9] Resolving duplicate annotations..."
     )
 
     excel_df = (
         remove_duplicate_annotations_by_identity(
             excel_df
         )
-    )
-
-    # -----------------------------------------------------------------
-    # Update paths
-    # -----------------------------------------------------------------
-
-    print(
-        "\n[9] Updating paths..."
-    )
-
-    excel_df = update_paths(
-        decision_df,
-        excel_df,
     )
 
     # -----------------------------------------------------------------

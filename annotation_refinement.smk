@@ -453,7 +453,7 @@ rule all:
             region=[region for ref, region in REF_REGION_PAIRS],
         ),
 #        expand(
-#            "results/validate/{ref}_annotation_report_all_named.xlsx",
+#            "results/validate/{ref}_annotation_report_all.xlsx",
 #            ref=REFS,
 #        )
         expand(
