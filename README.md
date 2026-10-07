@@ -183,7 +183,7 @@ Key outputs are:
 
 ## Alignment calls and decisions
 
-BLAST is run with `blastn-short`. Rows with BLAST coverage between 85% (inclusive) and less than 100% are passed to Needle. In the combined alignment summary, calls are assigned as follows:
+BLAST is run with `blastn-short`. Rows with BLAST coverage between 85% (inclusive) and less than 100% are passed to Needle. Needle is used as a second-pass refinement for borderline BLAST hits: when a query is partially aligned but still within the plausible match range (typically 85–99% coverage), local Needle alignment resolves whether the annotation is a near-identical variant or a true discrepancy. In the combined alignment summary, calls are assigned as follows:
 
 | Verdict | Final criteria |
 |---|---|
@@ -202,3 +202,4 @@ The grouping stage translates supported discrepancy calls into actions:
 | Gene belongs to a flanking-gene family | Any | `same_as_flanking` |
 | Any other combination | Any | `no_action` |
 
+When applying the Excel refinement, if the gene annotated from VDJ-Insights share the same coordinates with any genes marked as `replace>insert` or `replace>delete` from annotation refinement then the original gene is retained.
