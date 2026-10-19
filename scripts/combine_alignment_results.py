@@ -57,6 +57,7 @@ NEEDLE_REQUIRED = {
     "qseqid",
     "sseqid",
     "pident",
+    "gene_pident",
     "length",
     "sstart",
     "send",
@@ -278,6 +279,7 @@ def overlay_needle(
     min_pident: float,
     min_cov: float,
 ) -> dict[str, Any]:
+
     local_start = optional_int(needle.get("sstart"))
     local_end = optional_int(needle.get("send"))
 
@@ -291,6 +293,15 @@ def overlay_needle(
     if not target_sequence:
         raise ValueError(
             f"{blast['row_id']}: Needle target_sequence is missing"
+        )
+
+    # Use global reference-to-target gene identity.
+    gene_pident = optional_float(needle.get("gene_pident"))
+
+    if gene_pident is None or not 0.0 <= gene_pident <= 100.0:
+        raise ValueError(
+            f"{blast['row_id']}: Needle gene_pident is missing "
+            "or invalid"
         )
 
     result: dict[str, Any] = dict(blast)
@@ -320,7 +331,10 @@ def overlay_needle(
             "target_start": target_start,
             "target_end": target_end,
             "target_strand": "+" if target_start <= target_end else "-",
-            "target_pident": needle.get("pident", ""),
+
+            # Updated: use gene_pident instead of Needle pident.
+            "target_pident": f"{gene_pident:.3f}",
+
             "target_length": needle.get("length", ""),
             "target_evalue": "",
             "target_bitscore": needle.get("score", ""),
@@ -332,7 +346,7 @@ def overlay_needle(
     )
 
     result["verdict"] = call_verdict(
-        pident=optional_float(result["target_pident"]),
+        pident=gene_pident,
         coverage=optional_float(result["target_coverage"]),
         ref_length=optional_int(result["ref_length"]),
         target_length=optional_int(result["target_length"]),

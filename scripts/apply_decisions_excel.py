@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ver 0.0.23
+# ver 0.0.25
 # Giang Le
 # Susan Ott
 
@@ -76,27 +76,18 @@ REMOVE_ACTIONS = {
     "remove_from_sample",
 }
 
-REPLACE_ACTIONS = {
-    "replace",
-    "replace_sample",
-    "replace_in_sample",
-    "replace_from_sample",
-    "replace_in_target",
-    "replace_target",
-    "update_sample",
-}
-
 ACTIONABLE_ACTIONS = (
     ADD_ACTIONS
     | REMOVE_ACTIONS
-    | REPLACE_ACTIONS
 )
 
 
-PROTECTED_REMOVE_DIFF_TAGS = {
-    "replace>insert",
-    "replace>delete",
-}
+COORD_KEY_COLS = [
+    "__sample_key",
+    "region",
+    "__coord_start",
+    "__coord_end",
+]
 
 
 # =============================================================================
@@ -168,9 +159,7 @@ def read_sample_list(path):
     if missing:
         raise ValueError(
             "Sample list is missing required column(s): "
-            + ", ".join(
-                sorted(missing)
-            )
+            + ", ".join(sorted(missing))
         )
 
     df["sample"] = (
@@ -221,6 +210,16 @@ def make_output_path(input_excel):
 
     return path.with_name(
         f"{path.stem}.updated{path.suffix}"
+    )
+
+
+def make_conflict_report_path(output_excel):
+    """Create conflict report filename."""
+
+    path = Path(output_excel)
+
+    return path.with_name(
+        f"{path.stem}.decision_conflicts.tsv"
     )
 
 
@@ -382,9 +381,7 @@ def standardize_decision_columns(df):
         )
 
         if actual is not None:
-            rename_map[
-                actual
-            ] = standard_name
+            rename_map[actual] = standard_name
 
     df = df.rename(
         columns=rename_map
@@ -402,21 +399,17 @@ def validate_excel_columns(df):
 
     required = {
         SAMPLE_COL,
+        REGION_COL,
         START_COL,
         END_COL,
     }
 
-    missing = (
-        required
-        - set(df.columns)
-    )
+    missing = required - set(df.columns)
 
     if missing:
         raise ValueError(
             "Input Excel is missing required column(s): "
-            + ", ".join(
-                sorted(missing)
-            )
+            + ", ".join(sorted(missing))
         )
 
 
@@ -528,13 +521,11 @@ def normalize_excel(df):
     """
     Normalize only columns actually used by the workflow.
 
-    Large sequence/text columns are intentionally left untouched
-    for performance.
+    Large sequence/text columns are intentionally left untouched.
     """
 
     df = df.copy()
 
-    # Sample
     df[SAMPLE_COL] = (
         df[SAMPLE_COL]
         .fillna("")
@@ -548,17 +539,14 @@ def normalize_excel(df):
         )
     )
 
-    # Region
-    if REGION_COL in df.columns:
-        df[REGION_COL] = (
-            df[REGION_COL]
-            .fillna("")
-            .astype(str)
-            .str.strip()
-            .str.upper()
-        )
+    df[REGION_COL] = (
+        df[REGION_COL]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        .str.upper()
+    )
 
-    # Segment
     if SEGMENT_COL in df.columns:
         df[SEGMENT_COL] = (
             df[SEGMENT_COL]
@@ -568,7 +556,6 @@ def normalize_excel(df):
             .str.upper()
         )
 
-    # Strand
     if STRAND_COL in df.columns:
         df[STRAND_COL] = (
             df[STRAND_COL]
@@ -577,7 +564,6 @@ def normalize_excel(df):
             .str.strip()
         )
 
-    # Target name
     if TARGET_NAME_COL in df.columns:
         df[TARGET_NAME_COL] = (
             df[TARGET_NAME_COL]
@@ -586,7 +572,6 @@ def normalize_excel(df):
             .str.strip()
         )
 
-    # Coordinates
     df["__start_int"] = pd.to_numeric(
         df[START_COL],
         errors="coerce",
@@ -597,15 +582,9 @@ def normalize_excel(df):
         errors="coerce",
     ).astype("Int64")
 
-    df[START_COL] = (
-        df["__start_int"]
-    )
+    df[START_COL] = df["__start_int"]
+    df[END_COL] = df["__end_int"]
 
-    df[END_COL] = (
-        df["__end_int"]
-    )
-
-    # Identity
     if IDENTITY_COL in df.columns:
         df[IDENTITY_COL] = (
             normalize_identity_series(
@@ -692,12 +671,6 @@ def filter_excel_to_sample_list(
     print("\n" + "=" * 80)
     print("SAMPLE LIST FILTER")
     print("=" * 80)
-
-    if REGION_COL not in excel_df.columns:
-        raise ValueError(
-            f"Input Excel must contain '{REGION_COL}' "
-            "when --sample-list is supplied."
-        )
 
     allowed = (
         sample_list_df[
@@ -828,20 +801,12 @@ def filter_excel_to_sample_list(
 
     if not removed_df.empty:
 
-        display_cols = [
-            SAMPLE_COL,
-            REGION_COL,
-        ]
-
-        display_cols = [
-            col
-            for col in display_cols
-            if col in removed_df.columns
-        ]
-
         removed_pairs = (
             removed_df[
-                display_cols
+                [
+                    SAMPLE_COL,
+                    REGION_COL,
+                ]
             ]
             .drop_duplicates()
         )
@@ -853,9 +818,7 @@ def filter_excel_to_sample_list(
         print(
             removed_pairs
             .head(20)
-            .to_string(
-                index=False
-            )
+            .to_string(index=False)
         )
 
     return excel_df
@@ -870,20 +833,12 @@ def update_paths_from_decision_summary(
     excel_df,
 ):
     """
-    Update Path for retained Excel rows using fasta_path
-    from the decision summary.
+    Update Path using fasta_path from decision summary.
 
-    Matching rule:
+    Matching:
       normalized sample + region
 
     Path updating is independent of further_action.
-
-    For each retained Excel sample/region combination:
-      - find matching decision-summary rows
-      - collect non-empty fasta_path values
-      - if exactly one path exists, use it
-      - if multiple paths exist, warn and use the first
-      - if no path exists, leave the current Path unchanged
     """
 
     if PATH_COL not in excel_df.columns:
@@ -895,45 +850,22 @@ def update_paths_from_decision_summary(
 
         return excel_df
 
-    if REGION_COL not in excel_df.columns:
-
-        print(
-            f"\nWarning: '{REGION_COL}' "
-            "not found. Path update skipped."
-        )
-
-        return excel_df
-
     print("\n" + "=" * 80)
     print("PATH UPDATE FROM DECISION SUMMARY")
     print("=" * 80)
 
-    # -----------------------------------------------------------------
-    # Build unique sample + region + fasta_path combinations
-    # from decision summary.
-    # -----------------------------------------------------------------
-
     path_rows = (
         decision_df.loc[
             (
-                decision_df[
-                    "__sample_key"
-                ]
-                != ""
+                decision_df["__sample_key"] != ""
             )
             &
             (
-                decision_df[
-                    "region"
-                ]
-                != ""
+                decision_df["region"] != ""
             )
             &
             (
-                decision_df[
-                    "fasta_path"
-                ]
-                != ""
+                decision_df["fasta_path"] != ""
             ),
             [
                 "__sample_key",
@@ -954,24 +886,14 @@ def update_paths_from_decision_summary(
 
         return excel_df
 
-    # -----------------------------------------------------------------
-    # Determine retained Excel sample/region combinations.
-    # -----------------------------------------------------------------
-
     excel_sample_regions = (
         excel_df.loc[
             (
-                excel_df[
-                    "__sample_key"
-                ]
-                != ""
+                excel_df["__sample_key"] != ""
             )
             &
             (
-                excel_df[
-                    REGION_COL
-                ]
-                != ""
+                excel_df[REGION_COL] != ""
             ),
             [
                 "__sample_key",
@@ -987,37 +909,20 @@ def update_paths_from_decision_summary(
     missing_path_count = 0
     multiple_path_count = 0
 
-    # -----------------------------------------------------------------
-    # Update each sample + region separately.
-    # -----------------------------------------------------------------
-
     for _, excel_key in excel_sample_regions.iterrows():
 
-        sample_key = (
-            excel_key[
-                "__sample_key"
-            ]
-        )
-
-        region = (
-            excel_key[
-                REGION_COL
-            ]
-        )
+        sample_key = excel_key["__sample_key"]
+        region = excel_key[REGION_COL]
 
         sample_region_paths = (
             path_rows.loc[
                 (
-                    path_rows[
-                        "__sample_key"
-                    ]
+                    path_rows["__sample_key"]
                     == sample_key
                 )
                 &
                 (
-                    path_rows[
-                        "region"
-                    ]
+                    path_rows["region"]
                     == region
                 ),
                 "fasta_path",
@@ -1032,19 +937,15 @@ def update_paths_from_decision_summary(
 
             print(
                 f"Warning: {sample_key} / {region} "
-                "has no matching fasta_path in "
-                "decision summary. Existing Path retained."
+                "has no matching fasta_path. "
+                "Existing Path retained."
             )
 
             continue
 
-        path = (
-            sample_region_paths[0]
-        )
+        path = sample_region_paths[0]
 
-        if len(
-            sample_region_paths
-        ) > 1:
+        if len(sample_region_paths) > 1:
 
             multiple_path_count += 1
 
@@ -1057,23 +958,17 @@ def update_paths_from_decision_summary(
 
         mask = (
             (
-                excel_df[
-                    "__sample_key"
-                ]
+                excel_df["__sample_key"]
                 == sample_key
             )
             &
             (
-                excel_df[
-                    REGION_COL
-                ]
+                excel_df[REGION_COL]
                 == region
             )
         )
 
-        count = int(
-            mask.sum()
-        )
+        count = int(mask.sum())
 
         if count == 0:
             continue
@@ -1120,7 +1015,7 @@ def update_paths_from_decision_summary(
 
 def parse_target_gene_coord(value):
     """
-    Parse current coordinate from target_gene_coord.
+    Parse current coordinates from target_gene_coord.
 
     Example:
       GCA_...__TRA:134678-134686
@@ -1158,25 +1053,13 @@ def parse_target_coords(value):
     if not match:
         return None
 
-    region_start = int(
-        match.group(1)
-    )
-
-    relative_start = int(
-        match.group(3)
-    )
-
-    relative_end = int(
-        match.group(4)
-    )
+    region_start = int(match.group(1))
+    relative_start = int(match.group(3))
+    relative_end = int(match.group(4))
 
     return (
-        region_start
-        + relative_start
-        - 1,
-
-        region_start
-        + relative_end,
+        region_start + relative_start - 1,
+        region_start + relative_end,
     )
 
 
@@ -1192,36 +1075,23 @@ def report_matching_summary(
 
     decision_keys = set(
         decision_df.loc[
-            decision_df[
-                "__sample_key"
-            ] != "",
+            decision_df["__sample_key"] != "",
             "__sample_key",
         ]
     )
 
     excel_keys = set(
         excel_df.loc[
-            excel_df[
-                "__sample_key"
-            ] != "",
+            excel_df["__sample_key"] != "",
             "__sample_key",
         ]
     )
 
-    matched = (
-        decision_keys
-        & excel_keys
-    )
-
-    unmatched = (
-        decision_keys
-        - excel_keys
-    )
+    matched = decision_keys & excel_keys
+    unmatched = decision_keys - excel_keys
 
     pct = (
-        100
-        * len(matched)
-        / len(decision_keys)
+        100 * len(matched) / len(decision_keys)
         if decision_keys
         else 0
     )
@@ -1230,130 +1100,143 @@ def report_matching_summary(
     print("MATCHING SUMMARY")
     print("=" * 80)
 
-    print(
-        f"Decision samples: "
-        f"{len(decision_keys)}"
-    )
-
-    print(
-        f"Excel samples: "
-        f"{len(excel_keys)}"
-    )
-
-    print(
-        f"Matched: "
-        f"{len(matched)}"
-    )
-
-    print(
-        f"Unmatched: "
-        f"{len(unmatched)}"
-    )
-
-    print(
-        f"Match percentage: "
-        f"{pct:.2f}%"
-    )
+    print(f"Decision samples: {len(decision_keys)}")
+    print(f"Excel samples: {len(excel_keys)}")
+    print(f"Matched: {len(matched)}")
+    print(f"Unmatched: {len(unmatched)}")
+    print(f"Match percentage: {pct:.2f}%")
 
     if unmatched:
 
-        print(
-            "\nFirst 20 unmatched samples:"
-        )
+        print("\nFirst 20 unmatched samples:")
 
-        for key in sorted(
-            unmatched
-        )[:20]:
+        for key in sorted(unmatched)[:20]:
+            print(f"  - {key}")
 
-            print(
-                f"  - {key}"
+
+# =============================================================================
+# Prepare actionable decisions
+# =============================================================================
+
+def prepare_actionable_decisions(decision_df):
+    """
+    Parse coordinates for remove_from_sample and add_to_sample.
+
+    remove_from_sample:
+      target_gene_coord -> absolute start/end
+
+    add_to_sample:
+      target_coords -> absolute start/end
+
+    Replacement actions are not processed.
+    diff_tag is retained only for reporting.
+    """
+
+    print("\n" + "=" * 80)
+    print("PREPARING ACTIONABLE DECISIONS")
+    print("=" * 80)
+
+    sub = (
+        decision_df.loc[
+            decision_df["further_action"].isin(
+                ACTIONABLE_ACTIONS
             )
-
-
-# =============================================================================
-# Remove actions
-# =============================================================================
-
-def apply_removals(
-    decision_df,
-    excel_df,
-):
-    """
-    Apply remove_from_sample actions.
-
-    Normally an Excel annotation is removed when the normalized sample,
-    start coordinate, and end coordinate match a remove_from_sample
-    decision.
-
-    Exception:
-      If diff_tag is replace>insert or replace>delete AND that same
-      sample/start/end coordinate already exists in Excel, the existing
-      Excel annotation is protected and is not removed.
-    """
-
-    sub = decision_df[
-        decision_df[
-            "further_action"
-        ].isin(
-            REMOVE_ACTIONS
-        )
-    ].copy()
+        ]
+        .copy()
+    )
 
     if sub.empty:
-        print(
-            "\nNo remove_from_sample rows."
-        )
-        return excel_df
 
-    parsed = (
-        sub[
-            "target_gene_coord"
+        print("No actionable decisions found.")
+
+        sub["__coord_start"] = pd.Series(
+            dtype="Int64"
+        )
+
+        sub["__coord_end"] = pd.Series(
+            dtype="Int64"
+        )
+
+        return sub
+
+    remove_mask = (
+        sub["further_action"].isin(
+            REMOVE_ACTIONS
+        )
+    )
+
+    add_mask = (
+        sub["further_action"].isin(
+            ADD_ACTIONS
+        )
+    )
+
+    parsed = pd.Series(
+        [None] * len(sub),
+        index=sub.index,
+        dtype=object,
+    )
+
+    parsed.loc[remove_mask] = (
+        sub.loc[
+            remove_mask,
+            "target_gene_coord",
         ]
-        .map(
-            parse_target_gene_coord
-        )
+        .map(parse_target_gene_coord)
     )
 
-    sub["__remove_start"] = (
+    parsed.loc[add_mask] = (
+        sub.loc[
+            add_mask,
+            "target_coords",
+        ]
+        .map(parse_target_coords)
+    )
+
+    sub["__coord_start"] = (
         parsed.map(
-            lambda x:
-            x[0]
-            if x
-            else pd.NA
+            lambda x: x[0] if x else pd.NA
         )
+        .astype("Int64")
     )
 
-    sub["__remove_end"] = (
+    sub["__coord_end"] = (
         parsed.map(
-            lambda x:
-            x[1]
-            if x
-            else pd.NA
+            lambda x: x[1] if x else pd.NA
         )
+        .astype("Int64")
     )
 
-    invalid = sub[
-        sub["__remove_start"].isna()
-        | sub["__remove_end"].isna()
-    ]
+    invalid_mask = (
+        sub["__coord_start"].isna()
+        |
+        sub["__coord_end"].isna()
+        |
+        sub["__sample_key"].eq("")
+        |
+        sub["region"].eq("")
+    )
+
+    invalid = sub.loc[
+        invalid_mask
+    ].copy()
 
     if not invalid.empty:
 
         print(
-            "\nWarning: could not parse "
-            "target_gene_coord for:"
+            f"\nWarning: {len(invalid)} actionable "
+            "decisions have invalid coordinates "
+            "or missing sample/region."
         )
 
         display_cols = [
             "sample",
+            "region",
+            "gene",
+            "further_action",
             "target_gene_coord",
+            "target_coords",
             "diff_tag",
-        ]
-
-        display_cols = [
-            col
-            for col in display_cols
-            if col in invalid.columns
         ]
 
         print(
@@ -1361,179 +1244,532 @@ def apply_removals(
                 display_cols
             ]
             .head(20)
-            .to_string(
-                index=False
-            )
+            .to_string(index=False)
         )
 
     sub = (
-        sub.dropna(
+        sub.loc[
+            ~invalid_mask
+        ]
+        .copy()
+    )
+
+    if sub.empty:
+
+        print(
+            "No valid actionable decisions remain."
+        )
+
+        return sub
+
+    sub = (
+        sub.drop_duplicates(
             subset=[
-                "__remove_start",
-                "__remove_end",
+                "further_action",
+                "__sample_key",
+                "region",
+                "gene",
+                "__coord_start",
+                "__coord_end",
             ]
         )
         .copy()
     )
 
-    if sub.empty:
-        return excel_df
-
-    sub["__remove_start"] = (
-        sub["__remove_start"]
-        .astype("Int64")
+    remove_count = int(
+        sub["further_action"].isin(
+            REMOVE_ACTIONS
+        ).sum()
     )
 
-    sub["__remove_end"] = (
-        sub["__remove_end"]
-        .astype("Int64")
+    add_count = int(
+        sub["further_action"].isin(
+            ADD_ACTIONS
+        ).sum()
     )
 
-    # -----------------------------------------------------------------
-    # Protect replace>insert / replace>delete coordinates that already
-    # exist in Excel.
-    # -----------------------------------------------------------------
+    print(
+        f"Valid remove_from_sample requests: "
+        f"{remove_count}"
+    )
 
-    protected_count = 0
+    print(
+        f"Valid add_to_sample requests: "
+        f"{add_count}"
+    )
 
-    protected_candidates = (
-        sub[
-            sub[
-                "diff_tag"
-            ].isin(
-                PROTECTED_REMOVE_DIFF_TAGS
+    print(
+        f"Invalid requests skipped: "
+        f"{len(invalid)}"
+    )
+
+    return sub
+
+
+# =============================================================================
+# Conflict detection
+# =============================================================================
+
+def check_decision_conflicts(
+    actionable_df,
+    excel_source_df,
+    conflict_report_path,
+):
+    """
+    Identify coordinates targeted by both:
+      remove_from_sample
+      add_to_sample
+
+    Matching:
+      normalized sample
+      region
+      absolute start
+      absolute end
+
+    Conflict resolution:
+
+    If coordinate exists in original filtered Excel:
+      - preserve existing Excel annotation
+      - skip removal
+      - skip addition
+
+    If coordinate does not exist:
+      - removal does nothing
+      - addition proceeds
+
+    Write conflict TSV only if conflicts exist.
+
+    Returns:
+      protected_keys:
+        DataFrame of conflicting coordinates that exist
+        in original Excel.
+
+      conflict_df:
+        DataFrame describing all detected conflicts.
+    """
+
+    print("\n" + "=" * 80)
+    print("DECISION CONFLICT CHECK")
+    print("=" * 80)
+
+    empty_keys = pd.DataFrame(
+        columns=COORD_KEY_COLS
+    )
+
+    if actionable_df.empty:
+
+        print("No actionable decisions to compare.")
+
+        return empty_keys, pd.DataFrame()
+
+    remove_df = (
+        actionable_df.loc[
+            actionable_df["further_action"].isin(
+                REMOVE_ACTIONS
             )
         ]
         .copy()
     )
 
-    if not protected_candidates.empty:
-
-        existing_coordinates = (
-            excel_df[
-                [
-                    "__sample_key",
-                    "__start_int",
-                    "__end_int",
-                ]
-            ]
-            .dropna(
-                subset=[
-                    "__start_int",
-                    "__end_int",
-                ]
+    add_df = (
+        actionable_df.loc[
+            actionable_df["further_action"].isin(
+                ADD_ACTIONS
             )
-            .drop_duplicates()
-            .rename(
-                columns={
-                    "__start_int":
-                        "__remove_start",
-                    "__end_int":
-                        "__remove_end",
-                }
+        ]
+        .copy()
+    )
+
+    print(
+        f"Remove requests: {len(remove_df)}"
+    )
+
+    print(
+        f"Add requests: {len(add_df)}"
+    )
+
+    if remove_df.empty or add_df.empty:
+
+        print(
+            "Overlapping remove/add coordinates: 0"
+        )
+
+        print(
+            "No conflicting decisions detected."
+        )
+
+        return empty_keys, pd.DataFrame()
+
+    # -----------------------------------------------------------------
+    # Prepare removal-side report information.
+    # -----------------------------------------------------------------
+
+    remove_info = (
+        remove_df[
+            COORD_KEY_COLS
+            + [
+                "sample",
+                "gene",
+                "diff_tag",
+                "target_gene_coord",
+            ]
+        ]
+        .rename(
+            columns={
+                "sample": "remove_sample",
+                "gene": "remove_gene",
+                "diff_tag": "remove_diff_tag",
+                "target_gene_coord":
+                    "remove_target_gene_coord",
+            }
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # Prepare addition-side report information.
+    # -----------------------------------------------------------------
+
+    add_info = (
+        add_df[
+            COORD_KEY_COLS
+            + [
+                "sample",
+                "gene",
+                "diff_tag",
+                "target_coords",
+            ]
+        ]
+        .rename(
+            columns={
+                "sample": "add_sample",
+                "gene": "add_gene",
+                "diff_tag": "add_diff_tag",
+                "target_coords":
+                    "add_target_coords",
+            }
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # Find coordinates present in both decision groups.
+    # -----------------------------------------------------------------
+
+    conflict_df = (
+        remove_info.merge(
+            add_info,
+            on=COORD_KEY_COLS,
+            how="inner",
+        )
+    )
+
+    if conflict_df.empty:
+
+        print(
+            "Overlapping remove/add coordinates: 0"
+        )
+
+        print(
+            "No conflicting decisions detected."
+        )
+
+        return empty_keys, conflict_df
+
+    # -----------------------------------------------------------------
+    # Check which conflicting coordinates exist in Excel.
+    # -----------------------------------------------------------------
+
+    existing_coordinates = (
+        excel_source_df.loc[
+            excel_source_df["__start_int"].notna()
+            &
+            excel_source_df["__end_int"].notna(),
+            [
+                "__sample_key",
+                REGION_COL,
+                "__start_int",
+                "__end_int",
+            ],
+        ]
+        .drop_duplicates()
+        .rename(
+            columns={
+                REGION_COL: "region",
+                "__start_int": "__coord_start",
+                "__end_int": "__coord_end",
+            }
+        )
+    )
+
+    conflict_df = (
+        conflict_df.merge(
+            existing_coordinates.assign(
+                __exists_in_excel=True
+            ),
+            on=COORD_KEY_COLS,
+            how="left",
+        )
+    )
+
+    conflict_df["__exists_in_excel"] = (
+        conflict_df["__exists_in_excel"]
+        .fillna(False)
+        .astype(bool)
+    )
+
+    conflict_df["resolution"] = (
+        conflict_df["__exists_in_excel"].map(
+            {
+                True:
+                    "Keep existing Excel annotation; "
+                    "skip removal and addition",
+
+                False:
+                    "No existing annotation; "
+                    "ignore removal and add annotation",
+            }
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # Protected coordinates:
+    # conflicts that already exist in original Excel.
+    # -----------------------------------------------------------------
+
+    protected_keys = (
+        conflict_df.loc[
+            conflict_df["__exists_in_excel"],
+            COORD_KEY_COLS,
+        ]
+        .drop_duplicates()
+        .copy()
+    )
+
+    # -----------------------------------------------------------------
+    # Prepare readable conflict report.
+    # -----------------------------------------------------------------
+
+    report_df = (
+        conflict_df.rename(
+            columns={
+                "__sample_key": "Normalized sample",
+                "region": "Region",
+                "__coord_start": "Start coord",
+                "__coord_end": "End coord",
+                "remove_sample": "Remove sample",
+                "remove_gene": "Remove gene",
+                "remove_diff_tag": "Remove diff_tag",
+                "remove_target_gene_coord":
+                    "Remove target_gene_coord",
+                "add_sample": "Add sample",
+                "add_gene": "Add gene",
+                "add_diff_tag": "Add diff_tag",
+                "add_target_coords":
+                    "Add target_coords",
+                "__exists_in_excel":
+                    "Exists in original Excel",
+                "resolution": "Resolution",
+            }
+        )
+    )
+
+    report_cols = [
+        "Normalized sample",
+        "Region",
+        "Start coord",
+        "End coord",
+        "Remove sample",
+        "Remove gene",
+        "Remove diff_tag",
+        "Remove target_gene_coord",
+        "Add sample",
+        "Add gene",
+        "Add diff_tag",
+        "Add target_coords",
+        "Exists in original Excel",
+        "Resolution",
+    ]
+
+    report_df = (
+        report_df[
+            report_cols
+        ]
+        .copy()
+    )
+
+    report_df = (
+        report_df.sort_values(
+            by=[
+                "Normalized sample",
+                "Region",
+                "Start coord",
+                "End coord",
+            ],
+            kind="stable",
+        )
+        .reset_index(drop=True)
+    )
+
+    # -----------------------------------------------------------------
+    # Write report only when conflicts exist.
+    # -----------------------------------------------------------------
+
+    conflict_report_path = Path(
+        conflict_report_path
+    )
+
+    conflict_report_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    report_df.to_csv(
+        conflict_report_path,
+        sep="\t",
+        index=False,
+    )
+
+    unique_conflicts = (
+        conflict_df[
+            COORD_KEY_COLS
+        ]
+        .drop_duplicates()
+    )
+
+    existing_conflicts = int(
+        conflict_df.loc[
+            conflict_df["__exists_in_excel"],
+            COORD_KEY_COLS,
+        ]
+        .drop_duplicates()
+        .shape[0]
+    )
+
+    missing_conflicts = (
+        len(unique_conflicts)
+        - existing_conflicts
+    )
+
+    print(
+        "Overlapping remove/add coordinates: "
+        f"{len(unique_conflicts)}"
+    )
+
+    print(
+        "Conflicts with existing Excel annotations: "
+        f"{existing_conflicts}"
+    )
+
+    print(
+        "Conflicts without existing Excel annotations: "
+        f"{missing_conflicts}"
+    )
+
+    print(
+        f"Conflict report rows: {len(report_df)}"
+    )
+
+    print(
+        "\nConflict report written to:"
+    )
+
+    print(
+        conflict_report_path
+    )
+
+    print(
+        "\nFirst 20 conflicts:"
+    )
+
+    print(
+        report_df
+        .head(20)
+        .to_string(index=False)
+    )
+
+    return protected_keys, conflict_df
+
+
+# =============================================================================
+# Remove actions
+# =============================================================================
+
+def apply_removals(
+    actionable_df,
+    excel_df,
+    protected_keys,
+):
+    """
+    Apply remove_from_sample decisions.
+
+    Matching:
+      normalized sample + region + start + end
+
+    diff_tag is ignored.
+
+    Exception:
+      If the same coordinate has both remove_from_sample
+      and add_to_sample decisions AND the annotation
+      exists in the original Excel, preserve it.
+
+    Otherwise, remove matching Excel annotations.
+    """
+
+    sub = (
+        actionable_df.loc[
+            actionable_df["further_action"].isin(
+                REMOVE_ACTIONS
+            )
+        ]
+        .copy()
+    )
+
+    if sub.empty:
+
+        print(
+            "\nNo remove_from_sample rows."
+        )
+
+        return excel_df
+
+    # -----------------------------------------------------------------
+    # Exclude protected conflicting coordinates.
+    # -----------------------------------------------------------------
+
+    protected_remove_count = 0
+
+    if not protected_keys.empty:
+
+        sub = (
+            sub.merge(
+                protected_keys.assign(
+                    __protected=True
+                ),
+                on=COORD_KEY_COLS,
+                how="left",
             )
         )
 
-        protected_keys = (
-            protected_candidates[
-                [
-                    "__sample_key",
-                    "__remove_start",
-                    "__remove_end",
-                ]
-            ]
-            .merge(
-                existing_coordinates,
-                on=[
-                    "__sample_key",
-                    "__remove_start",
-                    "__remove_end",
-                ],
-                how="inner",
-            )
-            .drop_duplicates()
+        protected_mask = (
+            sub["__protected"]
+            .fillna(False)
+            .eq(True)
         )
 
-        if not protected_keys.empty:
+        protected_remove_count = int(
+            protected_mask.sum()
+        )
 
-            sub = (
-                sub.merge(
-                    protected_keys.assign(
-                        __protect_remove=True
-                    ),
-                    on=[
-                        "__sample_key",
-                        "__remove_start",
-                        "__remove_end",
-                    ],
-                    how="left",
-                )
-            )
-
-            protect_mask = (
-                sub[
-                    "__protect_remove"
+        sub = (
+            sub.loc[
+                ~protected_mask
+            ]
+            .drop(
+                columns=[
+                    "__protected"
                 ]
-                .fillna(False)
-                .eq(True)
-                &
-                sub[
-                    "diff_tag"
-                ].isin(
-                    PROTECTED_REMOVE_DIFF_TAGS
-                )
             )
-
-            protected_count = int(
-                protect_mask.sum()
-            )
-
-            protected_rows = (
-                sub.loc[
-                    protect_mask,
-                    [
-                        "sample",
-                        "diff_tag",
-                        "target_gene_coord",
-                    ],
-                ]
-                .copy()
-            )
-
-            print("\n" + "=" * 80)
-            print("PROTECTED REMOVAL SUMMARY")
-            print("=" * 80)
-
-            print(
-                "Protected remove requests: "
-                f"{protected_count}"
-            )
-
-            if not protected_rows.empty:
-
-                print(
-                    "\nFirst 20 protected rows:"
-                )
-
-                print(
-                    protected_rows
-                    .head(20)
-                    .to_string(
-                        index=False
-                    )
-                )
-
-            sub = (
-                sub.loc[
-                    ~protect_mask
-                ]
-                .drop(
-                    columns=[
-                        "__protect_remove"
-                    ]
-                )
-                .copy()
-            )
+            .copy()
+        )
 
     if sub.empty:
 
@@ -1546,8 +1782,8 @@ def apply_removals(
         )
 
         print(
-            f"Protected removal requests: "
-            f"{protected_count}"
+            "Protected conflicting removal requests: "
+            f"{protected_remove_count}"
         )
 
         print(
@@ -1557,32 +1793,24 @@ def apply_removals(
         return excel_df
 
     # -----------------------------------------------------------------
-    # Build normal removal keys.
+    # Build removal keys.
     # -----------------------------------------------------------------
 
     removal_keys = (
         sub[
-            [
-                "__sample_key",
-                "__remove_start",
-                "__remove_end",
-            ]
+            COORD_KEY_COLS
         ]
         .drop_duplicates()
         .rename(
             columns={
-                "__remove_start":
-                    "__start_int",
-
-                "__remove_end":
-                    "__end_int",
+                "region": REGION_COL,
+                "__coord_start": "__start_int",
+                "__coord_end": "__end_int",
             }
         )
     )
 
-    before = len(
-        excel_df
-    )
+    before = len(excel_df)
 
     excel_df = (
         excel_df.merge(
@@ -1591,6 +1819,7 @@ def apply_removals(
             ),
             on=[
                 "__sample_key",
+                REGION_COL,
                 "__start_int",
                 "__end_int",
             ],
@@ -1598,11 +1827,15 @@ def apply_removals(
         )
     )
 
+    remove_mask = (
+        excel_df["__remove"]
+        .fillna(False)
+        .eq(True)
+    )
+
     excel_df = (
         excel_df.loc[
-            excel_df[
-                "__remove"
-            ].isna()
+            ~remove_mask
         ]
         .drop(
             columns=[
@@ -1622,25 +1855,23 @@ def apply_removals(
     print("=" * 80)
 
     print(
-        f"Removal requests: "
-        f"{len(removal_keys)}"
+        f"Removal requests: {len(removal_keys)}"
     )
 
     print(
-        f"Protected removal requests: "
-        f"{protected_count}"
+        "Protected conflicting removal requests: "
+        f"{protected_remove_count}"
     )
 
     print(
-        f"Excel rows removed: "
-        f"{removed}"
+        f"Excel rows removed: {removed}"
     )
 
     return excel_df
 
 
 # =============================================================================
-# Add / replacement helpers
+# Add helpers
 # =============================================================================
 
 def infer_segment_from_gene(gene):
@@ -1674,9 +1905,7 @@ def infer_status_from_identity(value):
         return ""
 
     try:
-        value = float(
-            value
-        )
+        value = float(value)
 
     except (
         TypeError,
@@ -1700,9 +1929,7 @@ def choose_sample_name(
     """Preserve existing displayed Sample value."""
 
     rows = excel_source_df.loc[
-        excel_source_df[
-            "__sample_key"
-        ]
+        excel_source_df["__sample_key"]
         == sample_key
     ]
 
@@ -1736,16 +1963,12 @@ def infer_region_strand(
     strands = (
         excel_source_df.loc[
             (
-                excel_source_df[
-                    "__sample_key"
-                ]
+                excel_source_df["__sample_key"]
                 == sample_key
             )
             &
             (
-                excel_source_df[
-                    REGION_COL
-                ]
+                excel_source_df[REGION_COL]
                 == region
             ),
             STRAND_COL,
@@ -1794,16 +2017,12 @@ def copy_existing_values(
 
     rows = excel_source_df.loc[
         (
-            excel_source_df[
-                "__sample_key"
-            ]
+            excel_source_df["__sample_key"]
             == sample_key
         )
         &
         (
-            excel_source_df[
-                REGION_COL
-            ]
+            excel_source_df[REGION_COL]
             == region
         )
     ]
@@ -1811,9 +2030,7 @@ def copy_existing_values(
     if rows.empty:
         return new_row
 
-    existing = (
-        rows.iloc[0]
-    )
+    existing = rows.iloc[0]
 
     for col in COPY_FROM_EXISTING_SAMPLE_COLS:
 
@@ -1844,9 +2061,7 @@ def build_new_row(
     }
 
     sample_key = (
-        decision_row[
-            "__sample_key"
-        ]
+        decision_row["__sample_key"]
     )
 
     gene = (
@@ -1884,40 +2099,19 @@ def build_new_row(
         .iloc[0]
     )
 
-    new_row[
-        SAMPLE_COL
-    ] = choose_sample_name(
-        excel_source_df,
-        sample_key,
+    new_row[SAMPLE_COL] = (
+        choose_sample_name(
+            excel_source_df,
+            sample_key,
+        )
     )
 
-    new_row[
-        START_COL
-    ] = int(
-        start
-    )
+    new_row[START_COL] = int(start)
+    new_row[END_COL] = int(end)
 
-    new_row[
-        END_COL
-    ] = int(
-        end
-    )
-
-    new_row[
-        "__sample_key"
-    ] = sample_key
-
-    new_row[
-        "__start_int"
-    ] = int(
-        start
-    )
-
-    new_row[
-        "__end_int"
-    ] = int(
-        end
-    )
+    new_row["__sample_key"] = sample_key
+    new_row["__start_int"] = int(start)
+    new_row["__end_int"] = int(end)
 
     new_row = (
         copy_existing_values(
@@ -1929,24 +2123,16 @@ def build_new_row(
     )
 
     if REGION_COL in excel_df.columns:
-
-        new_row[
-            REGION_COL
-        ] = region
+        new_row[REGION_COL] = region
 
     if SEGMENT_COL in excel_df.columns:
-
-        new_row[
-            SEGMENT_COL
-        ] = infer_segment_from_gene(
-            gene
+        new_row[SEGMENT_COL] = (
+            infer_segment_from_gene(gene)
         )
 
     if STRAND_COL in excel_df.columns:
 
-        new_row[
-            STRAND_COL
-        ] = (
+        new_row[STRAND_COL] = (
             infer_region_strand(
                 excel_source_df,
                 sample_key,
@@ -1971,34 +2157,28 @@ def build_new_row(
 
     if TARGET_SEQUENCE_COL in excel_df.columns:
 
-        new_row[
-            TARGET_SEQUENCE_COL
-        ] = decision_row.get(
-            "target_sequence",
-            "",
+        new_row[TARGET_SEQUENCE_COL] = (
+            decision_row.get(
+                "target_sequence",
+                "",
+            )
         )
 
     if LIBRARY_SEQUENCE_COL in excel_df.columns:
 
-        new_row[
-            LIBRARY_SEQUENCE_COL
-        ] = decision_row.get(
-            "ref_sequence",
-            "",
+        new_row[LIBRARY_SEQUENCE_COL] = (
+            decision_row.get(
+                "ref_sequence",
+                "",
+            )
         )
 
     if IDENTITY_COL in excel_df.columns:
-
-        new_row[
-            IDENTITY_COL
-        ] = identity
+        new_row[IDENTITY_COL] = identity
 
     if STATUS_COL in excel_df.columns:
-
-        new_row[
-            STATUS_COL
-        ] = infer_status_from_identity(
-            identity
+        new_row[STATUS_COL] = (
+            infer_status_from_identity(identity)
         )
 
     if MAPPING_COL in excel_df.columns:
@@ -2015,228 +2195,238 @@ def build_new_row(
         )
 
         if mapping_tool in DECISION_MAPPING_TOOLS:
-
-            new_row[
-                MAPPING_COL
-            ] = mapping_tool
+            new_row[MAPPING_COL] = mapping_tool
 
     return new_row
 
 
 # =============================================================================
-# Add / replace
+# Add actions
 # =============================================================================
 
-def apply_adds_and_replacements(
-    decision_df,
+def apply_additions(
+    actionable_df,
     excel_df,
     excel_source_df,
+    protected_keys,
 ):
     """
-    Apply add and replacement actions.
+    Apply add_to_sample decisions.
 
-    Existing sample+gene rows are removed in one vectorized operation.
+    Matching:
+      normalized sample + region + start + end
+
+    Rules:
+
+    1. If coordinates already exist in original Excel:
+       preserve existing annotation and skip addition.
+
+    2. If coordinates are protected by a remove/add
+       conflict with an existing Excel annotation:
+       skip addition.
+
+    3. If coordinates do not exist:
+       add new annotation.
+
+    4. If multiple add requests target identical
+       coordinates, add only the first.
+
+    No existing annotation is removed based on gene name.
     """
 
-    sub = decision_df[
-        decision_df[
-            "further_action"
-        ].isin(
-            ADD_ACTIONS
-            | REPLACE_ACTIONS
-        )
-    ].copy()
-
-    if sub.empty:
-
-        print(
-            "\nNo add/replace rows."
-        )
-
-        return excel_df
-
-    parsed = (
-        sub[
-            "target_coords"
+    sub = (
+        actionable_df.loc[
+            actionable_df["further_action"].isin(
+                ADD_ACTIONS
+            )
         ]
-        .map(
-            parse_target_coords
-        )
-    )
-
-    sub["__new_start"] = (
-        parsed.map(
-            lambda x:
-            x[0]
-            if x
-            else pd.NA
-        )
-    )
-
-    sub["__new_end"] = (
-        parsed.map(
-            lambda x:
-            x[1]
-            if x
-            else pd.NA
-        )
-    )
-
-    invalid = sub[
-        sub["__new_start"].isna()
-        | sub["__new_end"].isna()
-    ]
-
-    if not invalid.empty:
-
-        print(
-            "\nWarning: could not parse "
-            "target_coords for:"
-        )
-
-        print(
-            invalid[
-                [
-                    "sample",
-                    "gene",
-                    "target_coords",
-                ]
-            ]
-            .head(20)
-            .to_string(
-                index=False
-            )
-        )
-
-    sub = (
-        sub.dropna(
-            subset=[
-                "__new_start",
-                "__new_end",
-            ]
-        )
         .copy()
     )
 
     if sub.empty:
+
+        print(
+            "\nNo add_to_sample rows."
+        )
+
         return excel_df
 
-    sub["__new_start"] = (
-        sub["__new_start"]
-        .astype("Int64")
-    )
+    total_requests = len(sub)
 
-    sub["__new_end"] = (
-        sub["__new_end"]
-        .astype("Int64")
-    )
+    # -----------------------------------------------------------------
+    # Build coordinate set from original Excel.
+    #
+    # This is checked independently of removal operations.
+    # -----------------------------------------------------------------
 
-    sub["gene"] = (
-        sub["gene"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-    )
+    original_coordinates = set()
 
-    sub = (
-        sub.drop_duplicates(
-            subset=[
+    valid_original = (
+        excel_source_df.loc[
+            excel_source_df["__start_int"].notna()
+            &
+            excel_source_df["__end_int"].notna(),
+            [
                 "__sample_key",
-                "gene",
-                "__new_start",
-                "__new_end",
-            ]
-        )
-        .copy()
+                REGION_COL,
+                "__start_int",
+                "__end_int",
+            ],
+        ]
     )
 
-    # -----------------------------------------------------------------
-    # Remove stale sample+gene rows in one operation.
-    # -----------------------------------------------------------------
+    for sample_key, region, start, end in (
+        valid_original.itertuples(
+            index=False,
+            name=None,
+        )
+    ):
 
-    old_rows_removed = 0
-
-    if TARGET_NAME_COL in excel_df.columns:
-
-        stale_keys = (
-            sub.loc[
-                sub[
-                    "gene"
-                ] != "",
-                [
-                    "__sample_key",
-                    "gene",
-                ],
-            ]
-            .drop_duplicates()
-            .rename(
-                columns={
-                    "gene":
-                        TARGET_NAME_COL,
-                }
+        original_coordinates.add(
+            (
+                sample_key,
+                region,
+                int(start),
+                int(end),
             )
         )
 
-        if not stale_keys.empty:
+    # -----------------------------------------------------------------
+    # Build protected coordinate set.
+    # -----------------------------------------------------------------
 
-            excel_df = (
-                excel_df.merge(
-                    stale_keys.assign(
-                        __remove_old=True
-                    ),
-                    on=[
-                        "__sample_key",
-                        TARGET_NAME_COL,
-                    ],
-                    how="left",
+    protected_coordinates = set()
+
+    if not protected_keys.empty:
+
+        for sample_key, region, start, end in (
+            protected_keys[
+                COORD_KEY_COLS
+            ]
+            .itertuples(
+                index=False,
+                name=None,
+            )
+        ):
+
+            protected_coordinates.add(
+                (
+                    sample_key,
+                    region,
+                    int(start),
+                    int(end),
                 )
-            )
-
-            remove_mask = (
-                excel_df[
-                    "__remove_old"
-                ]
-                .fillna(False)
-                .eq(True)
-            )
-
-            old_rows_removed = int(
-                remove_mask.sum()
-            )
-
-            excel_df = (
-                excel_df.loc[
-                    ~remove_mask
-                ]
-                .drop(
-                    columns=[
-                        "__remove_old"
-                    ]
-                )
-                .copy()
             )
 
     # -----------------------------------------------------------------
-    # Build new rows.
+    # Track coordinates already present after removals.
+    # -----------------------------------------------------------------
+
+    occupied_coordinates = set()
+
+    valid_current = (
+        excel_df.loc[
+            excel_df["__start_int"].notna()
+            &
+            excel_df["__end_int"].notna(),
+            [
+                "__sample_key",
+                REGION_COL,
+                "__start_int",
+                "__end_int",
+            ],
+        ]
+    )
+
+    for sample_key, region, start, end in (
+        valid_current.itertuples(
+            index=False,
+            name=None,
+        )
+    ):
+
+        occupied_coordinates.add(
+            (
+                sample_key,
+                region,
+                int(start),
+                int(end),
+            )
+        )
+
+    # -----------------------------------------------------------------
+    # Process additions.
     # -----------------------------------------------------------------
 
     rows_to_add = []
 
+    skipped_existing = 0
+    skipped_protected = 0
+    skipped_duplicate = 0
+
+    skipped_rows = []
+
     for _, row in sub.iterrows():
 
-        rows_to_add.append(
-            build_new_row(
-                excel_df,
-                excel_source_df,
-                row,
-                row[
-                    "__new_start"
-                ],
-                row[
-                    "__new_end"
-                ],
-            )
+        coord_key = (
+            row["__sample_key"],
+            row["region"],
+            int(row["__coord_start"]),
+            int(row["__coord_end"]),
         )
+
+        # Existing original Excel annotation takes priority.
+        if coord_key in original_coordinates:
+
+            skipped_existing += 1
+
+            skipped_rows.append(
+                {
+                    "sample": row["sample"],
+                    "region": row["region"],
+                    "gene": row["gene"],
+                    "start": coord_key[2],
+                    "end": coord_key[3],
+                    "reason":
+                        "Coordinate exists in original Excel",
+                }
+            )
+
+            continue
+
+        # Additional protection for conflicts.
+        if coord_key in protected_coordinates:
+
+            skipped_protected += 1
+
+            continue
+
+        # Avoid duplicate additions.
+        if coord_key in occupied_coordinates:
+
+            skipped_duplicate += 1
+
+            continue
+
+        new_row = build_new_row(
+            excel_df,
+            excel_source_df,
+            row,
+            row["__coord_start"],
+            row["__coord_end"],
+        )
+
+        rows_to_add.append(
+            new_row
+        )
+
+        occupied_coordinates.add(
+            coord_key
+        )
+
+    # -----------------------------------------------------------------
+    # Append new annotations.
+    # -----------------------------------------------------------------
 
     if rows_to_add:
 
@@ -2253,24 +2443,52 @@ def apply_adds_and_replacements(
             ignore_index=True,
         )
 
+    # -----------------------------------------------------------------
+    # Summary.
+    # -----------------------------------------------------------------
+
     print("\n" + "=" * 80)
-    print("ADD / REPLACE SUMMARY")
+    print("ADDITION SUMMARY")
     print("=" * 80)
 
     print(
-        f"Add/replace requests: "
-        f"{len(sub)}"
+        f"add_to_sample requests: {total_requests}"
     )
 
     print(
-        f"Old rows removed: "
-        f"{old_rows_removed}"
+        "Skipped because coordinates exist "
+        "in original Excel: "
+        f"{skipped_existing}"
     )
 
     print(
-        f"New rows added: "
-        f"{len(rows_to_add)}"
+        "Skipped due to protected conflicts: "
+        f"{skipped_protected}"
     )
+
+    print(
+        "Skipped duplicate addition coordinates: "
+        f"{skipped_duplicate}"
+    )
+
+    print(
+        f"New annotations added: {len(rows_to_add)}"
+    )
+
+    if skipped_rows:
+
+        print(
+            "\nFirst 20 additions skipped because "
+            "coordinates already exist:"
+        )
+
+        print(
+            pd.DataFrame(
+                skipped_rows
+            )
+            .head(20)
+            .to_string(index=False)
+        )
 
     return excel_df
 
@@ -2362,13 +2580,11 @@ def remove_duplicate_annotations_by_identity(
         .copy()
     )
 
-    duplicate_df[
-        "__identity_numeric"
-    ] = pd.to_numeric(
-        duplicate_df[
-            IDENTITY_COL
-        ],
-        errors="coerce",
+    duplicate_df["__identity_numeric"] = (
+        pd.to_numeric(
+            duplicate_df[IDENTITY_COL],
+            errors="coerce",
+        )
     )
 
     duplicate_groups = (
@@ -2421,18 +2637,15 @@ def remove_duplicate_annotations_by_identity(
     print("=" * 80)
 
     print(
-        f"Duplicate groups: "
-        f"{len(duplicate_groups)}"
+        f"Duplicate groups: {len(duplicate_groups)}"
     )
 
     print(
-        f"Rows involved: "
-        f"{len(duplicate_df)}"
+        f"Rows involved: {len(duplicate_df)}"
     )
 
     print(
-        f"Duplicate rows removed: "
-        f"{removed}"
+        f"Duplicate rows removed: {removed}"
     )
 
     display_cols = [
@@ -2460,9 +2673,7 @@ def remove_duplicate_annotations_by_identity(
             display_cols
         ]
         .head(50)
-        .to_string(
-            index=False
-        )
+        .to_string(index=False)
     )
 
     return pd.concat(
@@ -2483,12 +2694,17 @@ def main():
     parser = argparse.ArgumentParser(
         description=(
             "Update annotation Excel from a decision summary. "
-            "Only sample/region combinations found in the supplied "
-            "sample list are retained. Path is updated from fasta_path "
-            "in the decision summary immediately after sample filtering. "
-            "Supports remove, add and replace actions, and resolves "
-            "duplicate coordinate annotations by keeping the highest "
-            "% identity."
+            "Retain only sample/region combinations in the sample list. "
+            "Update Path from fasta_path. "
+            "Process remove_from_sample and add_to_sample decisions. "
+            "Check for overlapping remove/add coordinates before "
+            "modifying annotations. "
+            "Preserve existing Excel annotations when additions "
+            "target identical sample/region/start/end coordinates. "
+            "Write a conflict TSV only when overlapping decisions "
+            "are detected. "
+            "Resolve duplicate coordinate annotations by keeping "
+            "the highest % identity."
         )
     )
 
@@ -2496,8 +2712,7 @@ def main():
         "--decision-summary",
         required=True,
         help=(
-            "Decision summary TSV, CSV, "
-            "XLSX, or XLS."
+            "Decision summary TSV, CSV, XLSX, or XLS."
         ),
     )
 
@@ -2505,18 +2720,14 @@ def main():
         "--sample-list",
         required=True,
         help=(
-            "TSV containing sample, ref, and region columns. "
-            "Only sample/region combinations in this file "
-            "will be retained in the output Excel."
+            "TSV containing sample, ref, and region columns."
         ),
     )
 
     parser.add_argument(
         "--input-excel",
         required=True,
-        help=(
-            "Input annotation Excel file."
-        ),
+        help="Input annotation Excel file.",
     )
 
     parser.add_argument(
@@ -2544,32 +2755,27 @@ def main():
     )
 
     output_excel = (
-        Path(
-            args.output_excel
-        )
+        Path(args.output_excel)
         if args.output_excel
-        else make_output_path(
-            input_excel
+        else make_output_path(input_excel)
+    )
+
+    conflict_report_path = (
+        make_conflict_report_path(
+            output_excel
         )
     )
 
-    sheet_name = (
-        args.sheet_name
-    )
+    sheet_name = args.sheet_name
 
     if (
-        isinstance(
-            sheet_name,
-            str,
-        )
+        isinstance(sheet_name, str)
         and sheet_name.isdigit()
     ):
-        sheet_name = int(
-            sheet_name
-        )
+        sheet_name = int(sheet_name)
 
     # -----------------------------------------------------------------
-    # Load decision summary
+    # 1. Load decision summary
     # -----------------------------------------------------------------
 
     print(
@@ -2595,7 +2801,7 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Load sample list
+    # 2. Load sample list
     # -----------------------------------------------------------------
 
     print(
@@ -2619,7 +2825,7 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Load Excel
+    # 3. Load Excel
     # -----------------------------------------------------------------
 
     print(
@@ -2636,7 +2842,7 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Normalize workflow-critical columns
+    # 4. Normalize matching columns
     # -----------------------------------------------------------------
 
     print(
@@ -2648,7 +2854,7 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Retain only samples/regions found from FASTA + BED
+    # 5. Filter Excel using sample list
     # -----------------------------------------------------------------
 
     print(
@@ -2663,7 +2869,7 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Update Path from decision summary
+    # 6. Update paths
     # -----------------------------------------------------------------
 
     print(
@@ -2677,11 +2883,9 @@ def main():
         )
     )
 
-    # Stable reference after filtering and path update,
-    # before decision modifications.
-    excel_source_df = (
-        excel_df.copy()
-    )
+    # Stable original annotation reference after filtering
+    # and path updates, before annotation modifications.
+    excel_source_df = excel_df.copy()
 
     report_matching_summary(
         decision_df,
@@ -2699,9 +2903,7 @@ def main():
 
     unknown_actions = sorted(
         set(
-            decision_df[
-                "further_action"
-            ]
+            decision_df["further_action"]
         )
         - known_actions
     )
@@ -2714,45 +2916,77 @@ def main():
         )
 
         for action in unknown_actions:
-            print(
-                f"  - {action}"
-            )
+            print(f"  - {action}")
 
     # -----------------------------------------------------------------
-    # Removals
+    # 7. Prepare actionable decisions
     # -----------------------------------------------------------------
 
     print(
-        "\n[7] Applying removals..."
+        "\n[7] Preparing actionable decisions..."
     )
 
-    excel_df = apply_removals(
-        decision_df,
-        excel_df,
-    )
-
-    # -----------------------------------------------------------------
-    # Adds and replacements
-    # -----------------------------------------------------------------
-
-    print(
-        "\n[8] Applying adds/replacements..."
-    )
-
-    excel_df = (
-        apply_adds_and_replacements(
-            decision_df,
-            excel_df,
-            excel_source_df,
+    actionable_df = (
+        prepare_actionable_decisions(
+            decision_df
         )
     )
 
     # -----------------------------------------------------------------
-    # Resolve duplicates
+    # 8. Check conflicts before modifying annotations
     # -----------------------------------------------------------------
 
     print(
-        "\n[9] Resolving duplicate annotations..."
+        "\n[8] Checking decision conflicts..."
+    )
+
+    protected_keys, conflict_df = (
+        check_decision_conflicts(
+            actionable_df,
+            excel_source_df,
+            conflict_report_path,
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # 9. Apply removals
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[9] Applying removals..."
+    )
+
+    excel_df = (
+        apply_removals(
+            actionable_df,
+            excel_df,
+            protected_keys,
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # 10. Apply additions
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[10] Applying additions..."
+    )
+
+    excel_df = (
+        apply_additions(
+            actionable_df,
+            excel_df,
+            excel_source_df,
+            protected_keys,
+        )
+    )
+
+    # -----------------------------------------------------------------
+    # 11. Resolve duplicates
+    # -----------------------------------------------------------------
+
+    print(
+        "\n[11] Resolving duplicate annotations..."
     )
 
     excel_df = (
@@ -2762,11 +2996,11 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Final sort
+    # 12. Sort output
     # -----------------------------------------------------------------
 
     print(
-        "\n[10] Sorting output..."
+        "\n[12] Sorting output..."
     )
 
     sort_cols = [
@@ -2787,13 +3021,11 @@ def main():
                 by=sort_cols,
                 kind="stable",
             )
-            .reset_index(
-                drop=True
-            )
+            .reset_index(drop=True)
         )
 
     # -----------------------------------------------------------------
-    # Remove internal helper columns
+    # 13. Remove internal helper columns
     # -----------------------------------------------------------------
 
     excel_df = (
@@ -2808,11 +3040,11 @@ def main():
     )
 
     # -----------------------------------------------------------------
-    # Write output
+    # 14. Write output
     # -----------------------------------------------------------------
 
     print(
-        "\n[11] Writing output..."
+        "\n[13] Writing output..."
     )
 
     output_excel.parent.mkdir(
@@ -2829,6 +3061,39 @@ def main():
     print(
         f"\nWrote updated Excel to:\n"
         f"{output_excel}"
+    )
+
+    print("\n" + "=" * 80)
+    print("FINAL SUMMARY")
+    print("=" * 80)
+
+    print(
+        f"Final Excel rows: {len(excel_df)}"
+    )
+
+    if not conflict_df.empty:
+
+        print(
+            "Decision conflicts detected: "
+            f"{len(conflict_df)} report rows"
+        )
+
+        print(
+            f"Conflict report: {conflict_report_path}"
+        )
+
+    else:
+
+        print(
+            "Decision conflicts detected: 0"
+        )
+
+        print(
+            "No conflict report generated."
+        )
+
+    print(
+        "\nProcessing completed."
     )
 
 
