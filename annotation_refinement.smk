@@ -2,25 +2,35 @@
 # Annotation refinement
 # By Giang Le
 # Verified by Susan Ott
-# ver 0.0.3
+# ver 0.0.4
+#
+# Includes:
+#   - Reference TRDD extraction
+#   - Sample TRDD validation
+#   - Combined TRDD summaries
+#   - TRDD dependency before discrepancy analysis
 # --------------------------------------------------------------------
 
+import os
 import re
 import pandas as pd
+
 from pathlib import Path
-from snakemake.io import expand, temp
+from snakemake.io import expand, temp, unpack
 
 
 # --------------------------------------------------------------------
 # Config
 # --------------------------------------------------------------------
 
-configfile: "config/config.yaml"
+configfile: "config/config_all.yaml"
 
 RUNS = config["references"]
 
 if not RUNS:
-    raise ValueError("config.yaml must define at least one entry under 'references'")
+    raise ValueError(
+        "config.yaml must define at least one entry under 'references'"
+    )
 
 REQUIRED_RUN_FIELDS = {
     "reference_path",
@@ -28,20 +38,25 @@ REQUIRED_RUN_FIELDS = {
     "sample_bed_path",
     "excel_input",
     "vdj_insights_path",
+    "vdj_insights_source",
 }
 
 for ref_name, run_config in RUNS.items():
+
     missing = sorted(REQUIRED_RUN_FIELDS - set(run_config))
+
     if missing:
         raise ValueError(
             f"Reference {ref_name!r} is missing required config field(s): "
             + ", ".join(missing)
         )
+
     receptor_type = run_config.get("receptor_type", "TR")
+
     if receptor_type not in {"TR", "IG"}:
         raise ValueError(
-            f"Reference {ref_name!r} has invalid receptor_type {receptor_type!r}; "
-            "expected 'TR' or 'IG'"
+            f"Reference {ref_name!r} has invalid receptor_type "
+            f"{receptor_type!r}; expected 'TR' or 'IG'"
         )
 
 REFS = sorted(RUNS)
@@ -53,20 +68,20 @@ REFS = sorted(RUNS)
 
 def regex_union(values):
     """Create a safe regex union for Snakemake wildcard constraints."""
-    return "|".join(re.escape(str(value)) for value in sorted(set(values)))
+
+    return "|".join(
+        re.escape(str(value))
+        for value in sorted(set(values))
+    )
 
 
 def parse_sample_region_file(path):
     """
-    Parse an extracted sample FASTA or BED filename from VDJ-insight.
+    Parse extracted sample FASTA/BED filenames.
 
-    Expected structure:
+    Expected format:
 
-    <sample>__<left_gene>__<right_gene>__<contig>__extracted__<region>.<extension>
-
-    The sample is everything before the first "__".
-
-    Examples:
+    <sample>__<left_gene>__<right_gene>__<contig>__extracted__<region>.<ext>
     """
 
     match = re.match(
@@ -98,11 +113,9 @@ def parse_sample_region_file(path):
 
 def load_sample_file_table(ref, run_config):
     """
-    Find sample FASTAs and BEDs and match them using:
+    Find sample FASTAs and BEDs and match by sample/region.
 
-        sample, region
-
-    Each sample/region combination must have exactly one FASTA and one BED.
+    Each sample/region must have exactly one FASTA and one BED.
     """
 
     sample_fasta_path = Path(run_config["sample_fasta_path"])
@@ -114,16 +127,23 @@ def load_sample_file_table(ref, run_config):
         + list(sample_fasta_path.glob("*.fna"))
     )
 
-    bed_paths = sorted(sample_bed_path.glob("*.bed"))
+    bed_paths = sorted(
+        sample_bed_path.glob("*.bed")
+    )
 
     if not fasta_paths:
-        raise ValueError(f"No sample FASTA files found in {sample_fasta_path}")
+        raise ValueError(
+            f"No sample FASTA files found in {sample_fasta_path}"
+        )
 
     if not bed_paths:
-        raise ValueError(f"No sample BED files found in {sample_bed_path}")
+        raise ValueError(
+            f"No sample BED files found in {sample_bed_path}"
+        )
 
     fasta_df = pd.DataFrame(
-        parse_sample_region_file(path) for path in fasta_paths
+        parse_sample_region_file(path)
+        for path in fasta_paths
     ).rename(
         columns={
             "path": "fasta",
@@ -132,7 +152,8 @@ def load_sample_file_table(ref, run_config):
     )
 
     bed_df = pd.DataFrame(
-        parse_sample_region_file(path) for path in bed_paths
+        parse_sample_region_file(path)
+        for path in bed_paths
     ).rename(
         columns={
             "path": "bed",
@@ -143,7 +164,10 @@ def load_sample_file_table(ref, run_config):
     key_columns = ["sample", "region"]
 
     duplicate_fastas = fasta_df[
-        fasta_df.duplicated(key_columns, keep=False)
+        fasta_df.duplicated(
+            key_columns,
+            keep=False
+        )
     ]
 
     if not duplicate_fastas.empty:
@@ -155,7 +179,10 @@ def load_sample_file_table(ref, run_config):
         )
 
     duplicate_beds = bed_df[
-        bed_df.duplicated(key_columns, keep=False)
+        bed_df.duplicated(
+            key_columns,
+            keep=False
+        )
     ]
 
     if not duplicate_beds.empty:
@@ -173,7 +200,9 @@ def load_sample_file_table(ref, run_config):
         validate="one_to_one",
     )
 
-    missing_beds = merged[merged["bed"].isna()]
+    missing_beds = merged[
+        merged["bed"].isna()
+    ]
 
     if not missing_beds.empty:
         raise ValueError(
@@ -183,13 +212,21 @@ def load_sample_file_table(ref, run_config):
             ].to_string(index=False)
         )
 
-    merged.insert(0, "ref", ref)
+    merged.insert(
+        0,
+        "ref",
+        ref
+    )
+
     return merged
 
 
 def load_reference_table(ref_name, run_config):
+    """Find reference FASTA/BED pairs."""
 
-    reference_path = Path(run_config["reference_path"])
+    reference_path = Path(
+        run_config["reference_path"]
+    )
 
     fasta_paths = sorted(
         list(reference_path.glob("*.fasta"))
@@ -200,6 +237,7 @@ def load_reference_table(ref_name, run_config):
     records = []
 
     for fasta in fasta_paths:
+
         match = re.match(
             r"^(?P<ref>.+)_(?P<region>TRA|TRB|TRG)"
             r"\.(?:fasta|fa|fna)$",
@@ -215,14 +253,14 @@ def load_reference_table(ref_name, run_config):
         if ref != ref_name:
             continue
 
-        records.append(
-            {
-                "ref": ref,
-                "region": region,
-                "fasta": str(fasta),
-                "bed": str(reference_path / f"{ref}_{region}.bed"),
-            }
-        )
+        records.append({
+            "ref": ref,
+            "region": region,
+            "fasta": str(fasta),
+            "bed": str(
+                reference_path / f"{ref}_{region}.bed"
+            ),
+        })
 
     if not records:
         raise ValueError(
@@ -233,7 +271,10 @@ def load_reference_table(ref_name, run_config):
     ref_df = pd.DataFrame(records)
 
     duplicates = ref_df[
-        ref_df.duplicated(["ref", "region"], keep=False)
+        ref_df.duplicated(
+            ["ref", "region"],
+            keep=False
+        )
     ]
 
     if not duplicates.empty:
@@ -243,7 +284,9 @@ def load_reference_table(ref_name, run_config):
         )
 
     missing_beds = ref_df[
-        ~ref_df["bed"].apply(lambda path: Path(path).exists())
+        ~ref_df["bed"].apply(
+            lambda path: Path(path).exists()
+        )
     ]
 
     if not missing_beds.empty:
@@ -258,15 +301,17 @@ def load_reference_table(ref_name, run_config):
 
 
 def reference_excel(wildcards):
-    """Return the Excel input configured for this reference."""
+    """Return Excel input for a reference."""
+
     try:
         return RUNS[wildcards.ref]["excel_input"]
+
     except KeyError:
         raise ValueError(
-            f"Missing 'excel_input' for reference {wildcards.ref} "
-            "in config.yaml"
+            f"Missing 'excel_input' for reference {wildcards.ref}"
         )
-        
+
+
 # --------------------------------------------------------------------
 # Load metadata
 # --------------------------------------------------------------------
@@ -275,20 +320,65 @@ sample_tables = []
 reference_tables = []
 
 for ref_name, run_config in RUNS.items():
-    sample_tables.append(load_sample_file_table(ref_name, run_config))
-    reference_tables.append(load_reference_table(ref_name, run_config))
 
-df = pd.concat(sample_tables, ignore_index=True)
-ref_df = pd.concat(reference_tables, ignore_index=True)
+    sample_tables.append(
+        load_sample_file_table(
+            ref_name,
+            run_config
+        )
+    )
 
-SAMPLES = sorted(df["sample"].unique())
-SAMPLE_REGIONS = sorted(df["region"].unique())
-REF_REGIONS = sorted(ref_df["region"].unique())
-REGIONS = sorted(set(SAMPLE_REGIONS) & set(REF_REGIONS))
+    reference_tables.append(
+        load_reference_table(
+            ref_name,
+            run_config
+        )
+    )
+
+df = pd.concat(
+    sample_tables,
+    ignore_index=True
+)
+
+ref_df = pd.concat(
+    reference_tables,
+    ignore_index=True
+)
+
+SAMPLES = sorted(
+    df["sample"].unique()
+)
+
+SAMPLE_REGIONS = sorted(
+    df["region"].unique()
+)
+
+REF_REGIONS = sorted(
+    ref_df["region"].unique()
+)
+
+REGIONS = sorted(
+    set(SAMPLE_REGIONS) & set(REF_REGIONS)
+)
 
 REF_REGION_PAIRS = sorted(
-    set(map(tuple, df[["ref", "region"]].drop_duplicates().to_numpy()))
-    & set(map(tuple, ref_df[["ref", "region"]].drop_duplicates().to_numpy()))
+    set(
+        map(
+            tuple,
+            df[["ref", "region"]]
+            .drop_duplicates()
+            .to_numpy()
+        )
+    )
+    &
+    set(
+        map(
+            tuple,
+            ref_df[["ref", "region"]]
+            .drop_duplicates()
+            .to_numpy()
+        )
+    )
 )
 
 if not REGIONS:
@@ -298,24 +388,13 @@ if not REGIONS:
         f"Reference regions: {REF_REGIONS}"
     )
 
-'''
-print("Sample files:")
-print(df.to_string(index=False))
-
-print("\nReference files:")
-print(ref_df.to_string(index=False))
-
-print("\nSAMPLES:", SAMPLES)
-print("REGIONS:", REGIONS)
-print("REFS:", REFS)
-'''
 
 # --------------------------------------------------------------------
 # Input functions
 # --------------------------------------------------------------------
 
 def sample_row(wildcards):
-    """Return one row for a sample and region."""
+    """Return one sample/reference/region row."""
 
     subset = df[
         (df["ref"] == wildcards.ref)
@@ -326,7 +405,9 @@ def sample_row(wildcards):
     if len(subset) != 1:
         raise ValueError(
             f"Expected one row for sample={wildcards.sample}, "
-            f"region={wildcards.region}; found {len(subset)}"
+            f"ref={wildcards.ref}, "
+            f"region={wildcards.region}; "
+            f"found {len(subset)}"
         )
 
     return subset.iloc[0]
@@ -341,7 +422,7 @@ def sample_bed(wildcards):
 
 
 def reference_row(wildcards):
-    """Return one reference row for a reference and region."""
+    """Return one reference/region row."""
 
     subset = ref_df[
         (ref_df["ref"] == wildcards.ref)
@@ -350,8 +431,10 @@ def reference_row(wildcards):
 
     if len(subset) != 1:
         raise ValueError(
-            f"Expected one reference row for ref={wildcards.ref}, "
-            f"region={wildcards.region}; found {len(subset)}"
+            f"Expected one reference row for "
+            f"ref={wildcards.ref}, "
+            f"region={wildcards.region}; "
+            f"found {len(subset)}"
         )
 
     return subset.iloc[0]
@@ -366,7 +449,7 @@ def reference_bed(wildcards):
 
 
 def alignment_summaries(wildcards):
-    """Return all BLAST summaries for one reference region."""
+    """Return all BLAST summaries for one reference/region."""
 
     subset = df[
         (df["ref"] == wildcards.ref)
@@ -375,7 +458,9 @@ def alignment_summaries(wildcards):
 
     if subset.empty:
         raise ValueError(
-            f"No samples found for region={wildcards.region}"
+            f"No samples found for "
+            f"ref={wildcards.ref}, "
+            f"region={wildcards.region}"
         )
 
     return [
@@ -387,33 +472,59 @@ def alignment_summaries(wildcards):
         for row in subset.itertuples(index=False)
     ]
 
+def trdd_summaries(wildcards):
+    """Return all BLAST summaries for one reference/region."""
+
+    subset = df[
+        (df["ref"] == wildcards.ref)
+        & (df["region"] == wildcards.region)
+    ]
+
+    if subset.empty:
+        raise ValueError(
+            f"No samples found for "
+            f"ref={wildcards.ref}, "
+            f"region={wildcards.region}"
+        )
+
+    return [
+        (
+            f"results/analysis/{wildcards.ref}_{wildcards.region}/"
+            f"{row.sample}_{wildcards.ref}_{wildcards.region}/"
+            "trdd/trdd_summary.tsv"
+        )
+        for row in subset.itertuples(index=False)
+    ]
 
 def reference_decision_summaries(wildcards):
-    """Return decision summaries only for regions available for this reference."""
+    """Return decision and TRDD summaries separately."""
 
     regions = [
-        region for ref, region in REF_REGION_PAIRS
+        region
+        for ref, region in REF_REGION_PAIRS
         if ref == wildcards.ref
     ]
 
-    return expand(
-        "results/validate/{ref}_{region}/decision_summary.tsv",
-        ref=wildcards.ref,
-        region=regions,
-    )
-
-DIFFERENCE_OUTPUTS = sorted(
-    {
-        (
-            f"results/analysis/{row.ref}_{row.region}/"
-            f"{row.sample}_{row.ref}_{row.region}/blast/needle_results.tsv"
-        )
-        for row in df.itertuples(index=False)
+    return {
+        "alignment_files": expand(
+            "results/validate/{ref}_{region}/decision_summary.tsv",
+            ref=wildcards.ref,
+            region=regions,
+        ),
+        "trdd_files": expand(
+            "results/validate/{ref}_{region}/trdd_summary.tsv",
+            ref=wildcards.ref,
+            region=regions,
+        ),
     }
-)
+
 
 def sample_tracking_files(wildcards):
-    subset = df[df["ref"] == wildcards.ref]
+    """Return sample tracking files for one reference."""
+
+    subset = df[
+        df["ref"] == wildcards.ref
+    ]
 
     if subset.empty:
         raise ValueError(
@@ -429,6 +540,7 @@ def sample_tracking_files(wildcards):
         for row in subset.itertuples(index=False)
     ]
 
+
 # --------------------------------------------------------------------
 # Wildcard constraints
 # --------------------------------------------------------------------
@@ -440,27 +552,48 @@ wildcard_constraints:
 
 
 # --------------------------------------------------------------------
-# Rules
+# Rule all
 # --------------------------------------------------------------------
 
 rule all:
     input:
-#        DIFFERENCE_OUTPUTS,
+        # Decision summaries
         expand(
             "results/validate/{ref}_{region}/decision_summary.tsv",
             zip,
-            ref=[ref for ref, region in REF_REGION_PAIRS],
-            region=[region for ref, region in REF_REGION_PAIRS],
+            ref=[
+                ref for ref, region in REF_REGION_PAIRS
+            ],
+            region=[
+                region for ref, region in REF_REGION_PAIRS
+            ],
         ),
-#        expand(
-#            "results/validate/{ref}_annotation_report_all.xlsx",
-#            ref=REFS,
-#        )
+        expand(
+            "results/validate/{ref}_final_decision_summary.tsv",
+            ref=REFS
+        ),
+        # Final Excel reports
         expand(
             "results/validate/{ref}_annotation_report_all_refined.xlsx",
             ref=REFS,
-        )
+        ),
+        # Reference TRDD extraction
+#        expand(
+#            "results/validate/{ref}_{region}/trdd_summary.tsv",
+#            zip,
+#            ref=[
+#                ref for ref, region in REF_REGION_PAIRS
+#            ],
+#            region=[
+#                region for ref, region in REF_REGION_PAIRS
+#            ],
+#        ),
 
+
+
+# --------------------------------------------------------------------
+# Compare sample with reference
+# --------------------------------------------------------------------
 
 rule differences_vs_ref:
     input:
@@ -469,8 +602,14 @@ rule differences_vs_ref:
         ref_fa=reference_fasta,
         ref_bed=reference_bed,
     output:
-        cases_summary = "results/analysis/{ref}_{region}/{sample}_{ref}_{region}/cases_summary.tsv",
-        samples_files = "results/analysis/{ref}_{region}/{sample}_{ref}_{region}/samples_files.txt"
+        cases_summary=(
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/cases_summary.tsv"
+        ),
+        samples_files=(
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/samples_files.txt"
+        )
     params:
         outdir=(
             "results/analysis/{ref}_{region}/"
@@ -491,14 +630,18 @@ rule differences_vs_ref:
             --ref {wildcards.ref} \
             --region {wildcards.region} \
             --out-dir {params.outdir}
-        
+
         printf "%s\\t%s\\t%s\\n" \
             "{wildcards.sample}" \
             "{wildcards.ref}" \
             "{wildcards.region}" \
-            > {output.samples_files} > {output.samples_files}
+            > {output.samples_files}
         """
 
+
+# --------------------------------------------------------------------
+# Copy sample files
+# --------------------------------------------------------------------
 
 rule copy_samples:
     input:
@@ -515,6 +658,10 @@ rule copy_samples:
         cp {input.samp_bed} {output.samp_bed}
         """
 
+
+# --------------------------------------------------------------------
+# BLAST
+# --------------------------------------------------------------------
 
 rule blastn_subjects:
     input:
@@ -555,6 +702,11 @@ rule blastn_subjects:
             --needle-candidates {output.needle_candidates}
         """
 
+
+# --------------------------------------------------------------------
+# Needle fallback
+# --------------------------------------------------------------------
+
 rule needle_fallback:
     input:
         candidates=rules.blastn_subjects.output.needle_candidates
@@ -563,13 +715,13 @@ rule needle_fallback:
             "results/analysis/{ref}_{region}/"
             "{sample}_{ref}_{region}/blast/needle_results.tsv"
         )
-    conda:
-        "envs/needle.yaml"
     params:
         outdir=(
             "results/analysis/{ref}_{region}/"
             "{sample}_{ref}_{region}/blast"
         )
+    conda:
+        "envs/needle.yaml"
     shell:
         """
         python scripts/run_needle.py \
@@ -577,6 +729,11 @@ rule needle_fallback:
             --outdir {params.outdir} \
             --output {output}
         """
+
+
+# --------------------------------------------------------------------
+# Combine BLAST and Needle results
+# --------------------------------------------------------------------
 
 rule combine_alignment_results:
     input:
@@ -597,9 +754,61 @@ rule combine_alignment_results:
             --output {output}
         """
 
+rule ref_trdd_check:
+    input:
+        ref_fa=reference_fasta,
+        ref_bed=reference_bed,
+        vdj_config=lambda wc: os.path.join(
+            RUNS[wc.ref]["vdj_insights_source"],
+            "tmp/config/config.yaml"
+        ),
+    output:
+        "results/validate/{ref}_{region}/reference_trdd.tsv"
+    conda:
+        "envs/trdd.yaml"
+    shell:
+        """
+        python scripts/trdd_ref.py \
+            --ref_fasta {input.ref_fa} \
+            --ref_bed {input.ref_bed} \
+            --config {input.vdj_config} \
+            -o {output}
+        """
+
+rule sample_trdd_ref:
+    input:
+        tsv=rules.ref_trdd_check.output,
+        samp_fa=sample_fasta,
+        samp_bed=sample_bed,
+        alignments=rules.combine_alignment_results.output,
+    output:
+        (
+            "results/analysis/{ref}_{region}/"
+            "{sample}_{ref}_{region}/trdd/trdd_summary.tsv"
+        )
+    conda:
+        "envs/trdd.yaml"
+    shell:
+        """
+        python scripts/trdd_ref_validate.py \
+            --alignment {input.alignments} \
+            --reference_trdd {input.tsv} \
+            --sample_fa {input.samp_fa} \
+            --sample_bed {input.samp_bed} \
+            -o {output}
+        """
+
+
+
+
+
+# --------------------------------------------------------------------
+# Solve annotation discrepancies
+# --------------------------------------------------------------------
+
 rule solving_discripencies:
     input:
-        alignment_summaries
+        alignments=alignment_summaries,
     output:
         "results/validate/{ref}_{region}/decision_summary.tsv"
     params:
@@ -612,19 +821,45 @@ rule solving_discripencies:
             --no-replace-tag \
             --fasta-output-dir {params.outdir} \
             -o {output} \
-            {input}
+            {input.alignments}
         """
 
-
-rule combine_discripency_summares:
+rule solving_trdd_discripencies:
     input:
-        reference_decision_summaries
+        alignments=trdd_summaries,
     output:
-        "results/validate/{ref}_final_decision_summary.tsv"
+        "results/validate/{ref}_{region}/trdd_summary.tsv"
+    params:
+        outdir="results/validate/{ref}_{region}"
     shell:
         """
+        mkdir -p {params.outdir}
         awk 'NR == 1 || FNR > 1' {input} > {output}
         """
+
+# --------------------------------------------------------------------
+# Combine discrepancy summaries
+# --------------------------------------------------------------------
+
+rule combine_discripency_summaries:
+    input:
+        unpack(reference_decision_summaries)
+    output:
+        decision="results/validate/{ref}_final_decision_summary.tsv",
+    conda:
+        "envs/trdd.yaml"
+    shell:
+        """
+        python scripts/combine_discrepancies.py \
+            --trdd-files {input.trdd_files} \
+            --alignment-files {input.alignment_files} \
+            --output {output.decision}
+        """
+
+
+# --------------------------------------------------------------------
+# Sample tracking
+# --------------------------------------------------------------------
 
 rule ran_samples:
     input:
@@ -637,13 +872,20 @@ rule ran_samples:
         cat {input} >> {output}
         """
 
+
+# --------------------------------------------------------------------
+# Apply decisions to Excel
+# --------------------------------------------------------------------
+
 rule writing_excel:
     input:
-        decision=rules.combine_discripency_summares.output,
+        decision=rules.combine_discripency_summaries.output,
         excel=reference_excel,
         samples=rules.ran_samples.output,
     output:
-        temp("results/validate/{ref}_annotation_report_all.xlsx")
+        temp(
+            "results/validate/{ref}_annotation_report_all.xlsx"
+        )
     shell:
         """
         python scripts/apply_decisions_excel.py \
@@ -654,25 +896,36 @@ rule writing_excel:
         """
 
 
+# --------------------------------------------------------------------
+# Apply naming logic
+# --------------------------------------------------------------------
+
 rule apply_naming_logic:
-    """Reproduce the notebook's library naming for newly added BLAST rows."""
     input:
         report=rules.writing_excel.output
     output:
         "results/validate/{ref}_annotation_report_all_named.xlsx"
     params:
-        library=lambda wc: str(Path(RUNS[wc.ref]["vdj_insights_source"]) / "library" / "library.fasta"),
-        constant_library=lambda wc: RUNS[wc.ref].get("constant_library", ""),
+        library=lambda wc: str(
+            Path(
+                RUNS[wc.ref]["vdj_insights_source"]
+            ) / "library" / "library.fasta"
+        ),
         constant_library_arg=lambda wc: (
-            f"--constant-library {RUNS[wc.ref]['constant_library']}"
-            if RUNS[wc.ref].get("constant_library") else ""
+            "--constant-library "
+            + str(
+                Path(
+                    RUNS[wc.ref]["constant_library"]
+                )
+            )
+            if RUNS[wc.ref].get("constant_library")
+            else ""
         ),
         original=reference_excel,
     conda:
         "envs/compare.yaml"
     shell:
         """
-        echo {params.library}
         python scripts/apply_naming_logic.py \
             --input {input.report} \
             --original {params.original} \
@@ -682,6 +935,9 @@ rule apply_naming_logic:
         """
 
 
+# --------------------------------------------------------------------
+# Enrich VDJ-Insights results
+# --------------------------------------------------------------------
 
 rule enrich_vdj_insights:
     """Recalculate VDJ-Insights-derived fields on the refined report."""
@@ -717,5 +973,3 @@ rule enrich_vdj_insights:
             --config {params.vdj_config} \
             --threads {threads} 2> {log}
         """
-
-

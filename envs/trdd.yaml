@@ -1,0 +1,9 @@
+name: trdd
+channels:
+  - bioconda
+  - conda-forge
+dependencies:
+  - python
+  - biopython
+  - pandas
+  - pyyaml
