@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 # Group analysis
-# Ver 0.0.17
+# Ver 0.0.18
 # Giang Le
 # BPRC
 
@@ -517,6 +517,7 @@ def gene_to_family(value: str) -> str:
 
 # ============================================================
 # FURTHER ACTION CLASSIFICATION
+# Version 0.0.18
 # ============================================================
 
 def determine_further_action(
@@ -541,6 +542,8 @@ def determine_further_action(
     3. Inserted genes:
        IDENTICAL -> remove_from_sample
 
+       MISSING -> remove_from_sample
+
        VARIANT and reference length < 10 bp
            -> remove_from_sample
 
@@ -554,6 +557,9 @@ def determine_further_action(
        no_action
 
     The reference gene length determines the short-gene rule.
+
+    Version 0.0.18:
+        Added MISSING inserted genes -> remove_from_sample.
     """
 
     diff_lower = (diff_tag or "").strip().lower()
@@ -595,13 +601,17 @@ def determine_further_action(
 
     if "insert" in diff_lower:
 
-        # Identical inserted genes are always removed.
+        # IDENTICAL inserted genes are always removed.
         if verdict_upper == "IDENTICAL":
             return "remove_from_sample"
 
-        # NEW in version 0.0.17:
-        # Remove short inserted genes (< 10 bp) when their
-        # verdict is VARIANT or DIVERGENT.
+        # NEW in version 0.0.18:
+        # MISSING inserted genes that would otherwise
+        # have no_action are removed from sample.
+        if verdict_upper == "MISSING":
+            return "remove_from_sample"
+
+        # Short inserted VARIANT or DIVERGENT genes
         if verdict_upper in {"VARIANT", "DIVERGENT"}:
 
             try:
@@ -613,9 +623,11 @@ def determine_further_action(
             if gene_length is not None and 0 < gene_length < 10:
                 return "remove_from_sample"
 
-            # Existing behavior for genes >= 10 bp
-            # or genes with missing/invalid reference length.
             return "no_action"
+
+    # --------------------------------------------------------
+    # Rule 4: Default
+    # --------------------------------------------------------
 
     return "no_action"
 
@@ -732,9 +744,9 @@ def main() -> int:
     # --------------------------------------------------------
     # Determine further action
     #
-    # Version 0.0.17:
-    # Short inserted VARIANT and DIVERGENT genes (< 10 bp)
-    # are classified as remove_from_sample.
+    # Version 0.0.18:
+    # Inserted MISSING genes -> remove_from_sample,
+    # unless same_as_flanking applies.
     # --------------------------------------------------------
 
     filtered_df["further_action"] = filtered_df.apply(

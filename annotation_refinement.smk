@@ -23,7 +23,7 @@ from snakemake.io import expand, temp, unpack
 # Config
 # --------------------------------------------------------------------
 
-configfile: "config/config_all.yaml"
+configfile: "config/config.yaml"
 
 RUNS = config["references"]
 
@@ -682,11 +682,19 @@ rule blastn_subjects:
         ),
         min_ident=85,
         min_cov=85,
-        needle_min_cov=85,
+        needle_min_cov=50,
+        word_size=4,
+        reward=1,
+        penalty=-3,
+        gapopen=5,
+        gapextend=2,
+        evalue=10000,
+        dust="no",
+        soft_masking="false",
     conda:
         "envs/blast.yaml"
     threads:
-        4
+        1
     shell:
         """
         mkdir -p {params.outdir}
@@ -699,6 +707,15 @@ rule blastn_subjects:
             --min-pident {params.min_ident} \
             --min-cov {params.min_cov} \
             --needle-min-cov {params.needle_min_cov} \
+            --word-size {params.word_size} \
+            --reward {params.reward} \
+            --penalty {params.penalty} \
+            --gapopen {params.gapopen} \
+            --gapextend {params.gapextend} \
+            --evalue {params.evalue} \
+            --dust {params.dust} \
+            --soft-masking {params.soft_masking} \
+            --threads {threads} \
             --needle-candidates {output.needle_candidates}
         """
 

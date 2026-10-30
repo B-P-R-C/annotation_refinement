@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 """
-TRDD gene and RSS validation using BLAST alignment sequences.
+TRDD gene and RSS validation using alignment summary sequences.
 
 Inputs
 ------
@@ -15,7 +15,7 @@ Inputs
     Sample FASTA containing exactly one sequence.
 
 --sample_bed
-    Sample BED annotations (loaded for compatibility).
+    Sample BED annotations.
 
 -o / --output
     Output TSV.
@@ -23,41 +23,53 @@ Inputs
 Workflow
 --------
 1. Filter alignment rows for TRDD genes.
-2. Match target_sequence against reference gene_sequence.
-3. Test forward and reverse-complement orientations.
-4. Select a unique best reference candidate.
-5. Resolve sample gene coordinates:
-       a. target_gene_coord
-       b. BLAST coordinates for deletion events
-6. Use the single sample FASTA sequence ID as chromosome name.
-7. Extract genomic gene sequence in both orientations.
-8. Compare both orientations against reference gene_sequence.
-9. Determine biological strand using nucleotide match counts.
-10. Extract 12-RSS and 23-RSS using the determined strand.
-11. Orient both RSS sequences in the biological gene direction.
-12. Extract heptamer and nonamer motifs.
-13. Compare sample motifs against reference motifs.
-14. Calculate individual and mean motif identities.
-15. Assess RSS support.
+2. Check alignment verdict:
+       IDENTICAL  -> RSS analysis
+       VARIANT    -> RSS analysis
+       DIVERGENT  -> RSS analysis
+       MISSING    -> Skip
+3. Match TRDD genes to reference genes.
+4. Prioritize exact gene-name matching.
+5. Resolve sample gene coordinates.
+6. Extract the complete sample gene sequence.
+7. Compare forward and reverse-complement orientations.
+8. Determine biological gene strand.
+9. Extract 12-RSS and 23-RSS.
+10. Orient RSS sequences in the gene direction.
+11. Extract heptamer and nonamer motifs.
+12. Compare sample motifs against reference motifs.
+13. Calculate individual and mean motif identities.
+14. Assess RSS support.
 
 No clustering.
 No spacer comparisons.
 No RSS-based reference candidate selection.
 One output row per TRDD alignment row.
 
-Coordinates
------------
+Coordinate conventions
+----------------------
 BED:
     0-based, half-open.
 
 target_gene_coord:
     0-based, half-open by default.
 
-BLAST target_start / target_end:
+BLAST region-relative coordinates:
     1-based, inclusive.
+
+Genomic target_start / target_end:
+    0-based, inclusive by default.
 
 Target region encoded in target_id:
     0-based, half-open.
+
+IMPORTANT:
+    This script assumes --sample_fa contains the full
+    sample sequence whose coordinates correspond to
+    the genomic coordinates in the alignment summary.
+
+    If --sample_fa is a cropped region, use a FASTA
+    coordinate offset or provide the full sequence.
 
 RSS layout
 ----------
@@ -66,8 +78,6 @@ Positive genomic strand:
 
 Negative genomic strand:
     23-RSS | TRDD | 12-RSS
-
-RSS sequences are returned in gene orientation.
 
 Gene-oriented RSS components
 ----------------------------
@@ -117,6 +127,12 @@ MOTIF_NAMES = (
     "rss_23_nonamer",
 )
 
+RSS_ELIGIBLE_VERDICTS = {
+    "IDENTICAL",
+    "VARIANT",
+    "DIVERGENT",
+}
+
 COORD_RE = re.compile(
     r"^(?P<chrom>.+):(?P<start>\d+)-(?P<end>\d+)$"
 )
@@ -130,8 +146,8 @@ REFERENCE_REQUIRED = {
 
 ALIGNMENT_REQUIRED = {
     "gene",
+    "verdict",
     "target_sequence",
-    "target_gene_coord",
 }
 
 
@@ -140,7 +156,9 @@ ALIGNMENT_REQUIRED = {
 # ============================================================
 
 def read_tsv(path):
-    """Read a TSV file, including empty files."""
+    """
+    Read TSV with all columns as strings.
+    """
 
     path = Path(path)
 
@@ -166,10 +184,7 @@ def load_fasta(path):
     """
     Load sample FASTA.
 
-    The FASTA must contain exactly one sequence.
-
-    Its sequence identifier is used as the
-    chromosome name for all gene coordinates.
+    Exactly one sequence is required.
     """
 
     records = SeqIO.to_dict(
@@ -185,7 +200,10 @@ def load_fasta(path):
     chrom = next(iter(records))
 
     print(f"Loaded sample FASTA: {chrom}")
-    print(f"Sequence length: {len(records[chrom].seq)}")
+    print(
+        f"Sequence length: "
+        f"{len(records[chrom].seq)}"
+    )
 
     return records
 
@@ -200,8 +218,11 @@ def load_bed(path):
     BED6:
         chrom start end gene score strand
 
-    BED is retained for input compatibility.
-    It is not used to determine gene strand.
+    BED annotations are retained for compatibility
+    and diagnostic reporting.
+
+    The biological strand is determined from
+    gene sequence comparisons.
     """
 
     records = []
@@ -222,20 +243,23 @@ def load_bed(path):
             fields = line.split()
 
             if len(fields) == 5:
+
                 chrom, start, end, gene, strand = fields
 
             elif len(fields) >= 6:
+
                 chrom, start, end, gene, _, strand = (
                     fields[:6]
                 )
 
             else:
+
                 skipped += 1
 
                 print(
                     f"WARNING: Skipping BED line "
                     f"{line_number}: "
-                    f"found {len(fields)} column(s).",
+                    f"{len(fields)} columns.",
                     file=sys.stderr,
                 )
 
@@ -287,13 +311,17 @@ def load_bed(path):
 # ============================================================
 
 def normalize_sequence(sequence):
-    """Normalize nucleotide sequences."""
+    """
+    Normalize nucleotide sequences.
+    """
 
     return str(sequence).strip().upper()
 
 
 def reverse_complement(sequence):
-    """Return the reverse complement."""
+    """
+    Return reverse complement.
+    """
 
     return str(
         Seq(sequence).reverse_complement()
@@ -301,11 +329,48 @@ def reverse_complement(sequence):
 
 
 def normalize_gene(gene):
+    """
+    Normalize gene name.
+    """
+
     return str(gene).strip().upper()
 
 
 def is_trdd(gene):
+    """
+    Identify TRDD genes.
+    """
+
     return "TRDD" in normalize_gene(gene)
+
+
+# ============================================================
+# RSS eligibility
+# ============================================================
+
+def should_analyze_rss(row):
+    """
+    RSS analysis is performed for:
+
+        TRDD + IDENTICAL
+        TRDD + VARIANT
+        TRDD + DIVERGENT
+
+    MISSING and unsupported verdicts are skipped.
+    """
+
+    gene = normalize_gene(
+        row.get("gene", "")
+    )
+
+    verdict = str(
+        row.get("verdict", "")
+    ).strip().upper()
+
+    return (
+        is_trdd(gene)
+        and verdict in RSS_ELIGIBLE_VERDICTS
+    )
 
 
 # ============================================================
@@ -314,14 +379,14 @@ def is_trdd(gene):
 
 def compare_sequences(sample, reference):
     """
-    Compare sequences position by position.
+    Compare two sequences position by position.
 
     Identity:
         matches / max(sequence lengths) * 100
 
     Unequal lengths are penalized.
 
-    This is not a gapped alignment.
+    This is an ungapped comparison.
     """
 
     sample = normalize_sequence(sample)
@@ -368,11 +433,9 @@ def compare_both_orientations(
     reference,
 ):
     """
-    Compare a sequence and its reverse complement
-    against the reference.
+    Compare forward and reverse-complement sequences.
 
-    Select orientation using match counts,
-    not rounded identity percentages.
+    Select orientation using match counts.
     """
 
     sample = normalize_sequence(sample)
@@ -421,14 +484,19 @@ def compare_both_orientations(
 def find_reference_candidates(
     reference,
     target_sequence,
+    gene=None,
 ):
     """
-    Match target_sequence against reference TRDD genes.
+    Select reference TRDD candidates.
 
-    Both orientations are tested.
+    Priority:
+        1. Exact gene-name match.
+        2. Sequence-based matching if no exact
+           gene-name match exists.
 
-    Return all reference candidates with the
-    highest sequence identity.
+    Both sequence orientations are tested.
+
+    Returns candidates with the highest identity.
     """
 
     target_sequence = normalize_sequence(
@@ -438,9 +506,26 @@ def find_reference_candidates(
     if not target_sequence:
         return []
 
+    search_reference = reference
+
+    match_method = "sequence_best_identity"
+
+    if gene:
+
+        matching_reference = reference[
+            reference["gene"].map(normalize_gene)
+            == normalize_gene(gene)
+        ]
+
+        if not matching_reference.empty:
+
+            search_reference = matching_reference
+
+            match_method = "gene_name"
+
     candidates = []
 
-    for _, ref in reference.iterrows():
+    for _, ref in search_reference.iterrows():
 
         reference_sequence = normalize_sequence(
             ref["gene_sequence"]
@@ -465,6 +550,7 @@ def find_reference_candidates(
             "identity_fraction": (
                 metrics["matches"] / denominator
             ),
+            "match_method": match_method,
         })
 
     if not candidates:
@@ -475,14 +561,12 @@ def find_reference_candidates(
         for candidate in candidates
     )
 
-    best = [
+    return [
         candidate
         for candidate in candidates
         if candidate["identity_fraction"]
         == best_identity
     ]
-
-    return best
 
 
 # ============================================================
@@ -497,9 +581,6 @@ def parse_coordinate(
     Parse chrom:start-end.
 
     Return 0-based, half-open coordinates.
-
-    The chromosome name is parsed but will not
-    be used for FASTA extraction.
     """
 
     match = COORD_RE.match(
@@ -522,26 +603,37 @@ def parse_coordinate(
     return chrom, start, end
 
 
-def blast_gene_coordinates(row):
+def blast_gene_coordinates(
+    row,
+    genomic_coord_system="zero-based-inclusive",
+):
     """
-    Recover genomic gene coordinates from BLAST.
+    Recover genomic coordinates from alignment summary.
 
-    target_id:
-        Contains a region formatted as chrom:start-end.
+    Supports two representations:
 
-    target_start / target_end:
-        1-based, inclusive BLAST coordinates.
+    1. Region-relative BLAST coordinates:
+       target_start / target_end are 1-based inclusive
+       coordinates within target_id region.
 
-    The target region coordinates are assumed
-    to be 0-based, half-open.
+    2. Genomic coordinates:
+       target_start / target_end are genomic coordinates.
+
+       Default convention:
+           0-based inclusive.
 
     Returns:
         (chrom, start, end)
 
     Coordinates returned are 0-based, half-open.
 
-    Reverse-strand BLAST alignments are handled
-    by sorting target_start and target_end.
+    NOTE:
+    Coordinate representation is inferred from whether
+    the values fit within the target region length.
+
+    This is appropriate for the supplied TRDD2 case,
+    but an explicit upstream coordinate-system column
+    would be safer for general pipelines.
     """
 
     target_id = str(
@@ -556,11 +648,11 @@ def blast_gene_coordinates(row):
         row.get("target_end", "")
     ).strip()
 
-    if (
-        not target_id
-        or not target_start_s
-        or not target_end_s
-    ):
+    if not all([
+        target_id,
+        target_start_s,
+        target_end_s,
+    ]):
         return None
 
     match = re.search(
@@ -572,6 +664,7 @@ def blast_gene_coordinates(row):
         return None
 
     try:
+
         region_start = int(match.group(1))
         region_end = int(match.group(2))
 
@@ -591,23 +684,66 @@ def blast_gene_coordinates(row):
         target_end,
     )
 
-    if low < 1:
+    region_length = (
+        region_end - region_start
+    )
+
+    if low < 0:
         return None
 
-    start = region_start + low - 1
-    end = region_start + high
+    # --------------------------------------------------------
+    # Case 1: Region-relative BLAST coordinates
+    # --------------------------------------------------------
 
     if (
-        start < region_start
-        or end > region_end
+        1 <= low <= high <= region_length
+    ):
+
+        start = region_start + low - 1
+        end = region_start + high
+
+    # --------------------------------------------------------
+    # Case 2: Already genomic coordinates
+    # --------------------------------------------------------
+
+    elif (
+        region_start <= low <= high < region_end
+    ):
+
+        if (
+            genomic_coord_system
+            == "zero-based-inclusive"
+        ):
+
+            start = low
+            end = high + 1
+
+        elif (
+            genomic_coord_system
+            == "one-based-inclusive"
+        ):
+
+            start = low - 1
+            end = high
+
+        else:
+
+            return None
+
+    else:
+
+        return None
+
+    if (
+        start < 0
         or end <= start
     ):
         return None
 
-    # The chromosome name is not used for FASTA
-    # extraction, but is retained for debugging.
-
-    original_chrom = target_id.rsplit(":", 1)[0]
+    original_chrom = target_id.rsplit(
+        ":",
+        1,
+    )[0]
 
     return original_chrom, start, end
 
@@ -615,15 +751,15 @@ def blast_gene_coordinates(row):
 def resolve_gene_coordinates(
     row,
     coord_system="bed",
+    genomic_coord_system="zero-based-inclusive",
 ):
     """
     Resolve sample gene coordinates.
 
-    First:
-        target_gene_coord
-
-    For deletion events only:
-        Fall back to BLAST-derived coordinates.
+    Priority:
+        1. target_gene_coord
+        2. Alignment-derived coordinates for
+           deletion events.
 
     Returns:
         (location, coordinate_source)
@@ -640,7 +776,11 @@ def resolve_gene_coordinates(
     )
 
     if location is not None:
-        return location, "target_gene_coord"
+
+        return (
+            location,
+            "target_gene_coord",
+        )
 
     diff_tag = str(
         row.get("diff_tag", "")
@@ -649,11 +789,16 @@ def resolve_gene_coordinates(
     if "delete" in diff_tag:
 
         location = blast_gene_coordinates(
-            row
+            row,
+            genomic_coord_system,
         )
 
         if location is not None:
-            return location, "blast_alignment"
+
+            return (
+                location,
+                "alignment_coordinates",
+            )
 
     return None, ""
 
@@ -675,8 +820,7 @@ def extract_sequence(
     Coordinates:
         0-based, half-open.
 
-    If strand is negative, return its
-    reverse complement.
+    If strand is negative, return reverse complement.
     """
 
     if chrom not in sequences:
@@ -713,13 +857,11 @@ def infer_strand_from_sequence(
     """
     Determine gene strand using sequence identity.
 
-    Steps:
-        1. Extract forward genomic gene sequence.
-        2. Reverse-complement the extracted gene.
-        3. Compare both against the reference gene.
-        4. Select the orientation with more matches.
+    Compare:
+        forward genomic sequence
+        reverse-complement genomic sequence
 
-    If match counts are equal, strand is ambiguous.
+    Select orientation with more matching bases.
     """
 
     forward_sequence = extract_sequence(
@@ -763,14 +905,6 @@ def infer_strand_from_sequence(
     forward_matches = forward_metrics["matches"]
     reverse_matches = reverse_metrics["matches"]
 
-    forward_identity = (
-        forward_metrics["identity_pct"]
-    )
-
-    reverse_identity = (
-        reverse_metrics["identity_pct"]
-    )
-
     if forward_matches > reverse_matches:
 
         strand = "+"
@@ -793,8 +927,12 @@ def infer_strand_from_sequence(
         "selected_sequence": selected_sequence,
         "forward_matches": forward_matches,
         "reverse_matches": reverse_matches,
-        "forward_identity": forward_identity,
-        "reverse_identity": reverse_identity,
+        "forward_identity": (
+            forward_metrics["identity_pct"]
+        ),
+        "reverse_identity": (
+            reverse_metrics["identity_pct"]
+        ),
     }
 
 
@@ -865,10 +1003,6 @@ def extract_rss(
 ):
     """
     Extract RSS in biological gene orientation.
-
-    The selected strand controls:
-        1. Which side of the gene contains the RSS.
-        2. Whether the RSS is reverse-complemented.
     """
 
     coordinates = rss_coordinates(
@@ -921,7 +1055,10 @@ def extract_motif(
     if not rss_sequence:
         return None
 
-    if len(rss_sequence) != RSS_LENGTHS[rss_type]:
+    if (
+        len(rss_sequence)
+        != RSS_LENGTHS[rss_type]
+    ):
         return None
 
     start, end = RSS_MOTIFS[
@@ -942,15 +1079,7 @@ def add_motif_comparison(
     reference,
 ):
     """
-    Compare a sample motif against a reference motif.
-
-    Store:
-        sample
-        reference
-        matches
-        mismatches
-        identity_pct
-        exact_match
+    Compare sample motif against reference motif.
     """
 
     result[f"{prefix}_sample"] = (
@@ -980,18 +1109,8 @@ def compare_rss_motifs(
     """
     Compare all four RSS motifs.
 
-    12-RSS:
-        heptamer
-        nonamer
-
-    23-RSS:
-        heptamer
-        nonamer
-
-    Spacer sequences are not compared.
-
-    Returns mean identity only when all
-    four comparisons are available.
+    Returns mean identity when all four
+    comparisons are available.
     """
 
     identities = []
@@ -999,8 +1118,11 @@ def compare_rss_motifs(
     for rss_type in ("12", "23"):
 
         if rss_type == "12":
+
             sample_rss = sample_rss_12
+
         else:
+
             sample_rss = sample_rss_23
 
         reference_rss = normalize_sequence(
@@ -1111,27 +1233,35 @@ def initialize_result(row):
         "gene_event": row.get("gene_event", ""),
         "tool": row.get("tool", ""),
         "verdict": row.get("verdict", ""),
+
         "target_pident": row.get(
             "target_pident", ""
         ),
+
         "target_coverage": row.get(
             "target_coverage", ""
         ),
+
         "ref_sequence": row.get(
             "ref_sequence", ""
         ),
+
         "target_sequence": row.get(
             "target_sequence", ""
         ),
+
         "target_gene_coord": row.get(
             "target_gene_coord", ""
         ),
+
         "target_id": row.get(
             "target_id", ""
         ),
+
         "target_start": row.get(
             "target_start", ""
         ),
+
         "target_end": row.get(
             "target_end", ""
         ),
@@ -1174,6 +1304,7 @@ def initialize_result(row):
         "rss_23_sample_sequence": "",
 
         # RSS summary
+        "rss_analysis_required": False,
         "rss_mean_identity_pct": None,
         "rss_support": "NOT_ASSESSED",
 
@@ -1201,9 +1332,8 @@ def main():
 
     parser = argparse.ArgumentParser(
         description=(
-            "Match TRDD genes against reference "
-            "sequences, determine gene strand, "
-            "and validate RSS motifs."
+            "Validate TRDD genes and RSS motifs "
+            "using alignment summaries."
         )
     )
 
@@ -1234,6 +1364,19 @@ def main():
             "one-based",
         ],
         default="bed",
+    )
+
+    parser.add_argument(
+        "--genomic-coord-system",
+        choices=[
+            "zero-based-inclusive",
+            "one-based-inclusive",
+        ],
+        default="zero-based-inclusive",
+        help=(
+            "Coordinate convention for genomic "
+            "target_start/target_end values."
+        ),
     )
 
     parser.add_argument(
@@ -1340,9 +1483,6 @@ def main():
         f"Using FASTA chromosome: {sample_chrom}"
     )
 
-    # BED is loaded for compatibility.
-    # Gene strand is determined from sequence.
-
     bed = load_bed(
         args.sample_bed
     )
@@ -1369,7 +1509,48 @@ def main():
         result = initialize_result(row)
 
         # ----------------------------------------------------
-        # A. Match target_sequence to reference
+        # A. Check RSS eligibility
+        # ----------------------------------------------------
+
+        rss_required = should_analyze_rss(row)
+
+        result[
+            "rss_analysis_required"
+        ] = rss_required
+
+        verdict = str(
+            row.get("verdict", "")
+        ).strip().upper()
+
+        print(f"  BLAST verdict: {verdict}")
+        print(
+            f"  RSS analysis required: "
+            f"{rss_required}"
+        )
+
+        if not rss_required:
+
+            result["rss_support"] = (
+                "NOT_ASSESSED"
+            )
+
+            if verdict == "MISSING":
+
+                result["status"] = (
+                    "RSS_SKIPPED_MISSING"
+                )
+
+            else:
+
+                result["status"] = (
+                    "RSS_SKIPPED_UNSUPPORTED_VERDICT"
+                )
+
+            results.append(result)
+            continue
+
+        # ----------------------------------------------------
+        # B. Match reference TRDD gene
         # ----------------------------------------------------
 
         target_sequence = normalize_sequence(
@@ -1391,6 +1572,7 @@ def main():
         candidates = find_reference_candidates(
             reference,
             target_sequence,
+            gene=gene,
         )
 
         if not candidates:
@@ -1401,10 +1583,6 @@ def main():
 
             results.append(result)
             continue
-
-        # ----------------------------------------------------
-        # B. Select unique reference candidate
-        # ----------------------------------------------------
 
         if len(candidates) > 1:
 
@@ -1438,25 +1616,17 @@ def main():
             "gene_sequence_mismatches"
         ] = gene_metrics["mismatches"]
 
-        if gene_metrics["exact_match"]:
-
-            result[
-                "reference_match_method"
-            ] = "sequence_exact"
-
-        else:
-
-            result[
-                "reference_match_method"
-            ] = "sequence_best_identity"
+        result[
+            "reference_match_method"
+        ] = selected["match_method"]
 
         print(
             f"  Reference gene: {ref['gene']}"
         )
 
         print(
-            "  Target sequence orientation: "
-            f"{gene_metrics['orientation']}"
+            "  Reference matching method: "
+            f"{selected['match_method']}"
         )
 
         print(
@@ -1472,6 +1642,7 @@ def main():
             resolve_gene_coordinates(
                 row,
                 args.coord_system,
+                args.genomic_coord_system,
             )
         )
 
@@ -1488,8 +1659,13 @@ def main():
             )
 
             print(
-                "  diff_tag: "
-                f"{repr(row.get('diff_tag', ''))}"
+                "  target_start: "
+                f"{repr(row.get('target_start', ''))}"
+            )
+
+            print(
+                "  target_end: "
+                f"{repr(row.get('target_end', ''))}"
             )
 
             result["status"] = (
@@ -1510,10 +1686,14 @@ def main():
         result["sample_chrom"] = chrom
         result["sample_gene_start"] = start
         result["sample_gene_end"] = end
-        result["coordinate_source"] = coordinate_source
+
+        result[
+            "coordinate_source"
+        ] = coordinate_source
 
         print(
-            f"  Original chromosome: {original_chrom}"
+            f"  Original chromosome: "
+            f"{original_chrom}"
         )
 
         print(
@@ -1521,15 +1701,17 @@ def main():
         )
 
         print(
-            f"  Coordinate source: {coordinate_source}"
+            f"  Coordinate source: "
+            f"{coordinate_source}"
         )
 
         print(
-            f"  Gene coordinates: {chrom}:{start}-{end}"
+            f"  Gene coordinates: "
+            f"{chrom}:{start}-{end}"
         )
 
         # ----------------------------------------------------
-        # E. Compare both genomic gene orientations
+        # E. Extract and compare both gene orientations
         # ----------------------------------------------------
 
         strand_result = infer_strand_from_sequence(
@@ -1543,9 +1725,8 @@ def main():
         if strand_result is None:
 
             print(
-                "  WARNING: Gene sequence extraction "
-                "failed. Check whether the coordinates "
-                "are within the FASTA sequence."
+                "  WARNING: Gene sequence "
+                "extraction failed."
             )
 
             result["status"] = (
@@ -1612,23 +1793,27 @@ def main():
             )
 
             print(
-                "  WARNING: Forward and reverse "
-                "gene orientations have equal "
-                "match counts."
+                "  WARNING: Ambiguous "
+                "gene strand."
             )
 
             results.append(result)
             continue
 
-        result["sample_gene_strand"] = strand
-        result["strand_source"] = "gene_sequence"
+        result[
+            "sample_gene_strand"
+        ] = strand
+
+        result[
+            "strand_source"
+        ] = "gene_sequence"
 
         result[
             "sample_gene_sequence"
         ] = strand_result["selected_sequence"]
 
         print(
-            f"  Selected biological strand: {strand}"
+            f"  Selected strand: {strand}"
         )
 
         print(
@@ -1637,7 +1822,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # G. Extract 12-RSS using selected strand
+        # G. Extract 12-RSS
         # ----------------------------------------------------
 
         rss_12 = extract_rss(
@@ -1664,7 +1849,7 @@ def main():
             ] = rss_12["sequence"]
 
         # ----------------------------------------------------
-        # H. Extract 23-RSS using selected strand
+        # H. Extract 23-RSS
         # ----------------------------------------------------
 
         rss_23 = extract_rss(
@@ -1707,7 +1892,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # I. Compare RSS motifs against reference
+        # I. Compare RSS motifs
         # ----------------------------------------------------
 
         mean_identity = compare_rss_motifs(

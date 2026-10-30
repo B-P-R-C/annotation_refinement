@@ -2,6 +2,9 @@
 
 # --------------------------------------------------------------------
 # Combine annotation discrepancies
+# Version 0.0.2
+# Giang Le
+# BPRC
 #
 # Workflow:
 #   1. Combine decision summaries
@@ -24,7 +27,11 @@
 #   SUPPORTED          -> add_to_sample
 #   NOT_ASSESSED       -> remove_from_sample
 #   LOW_RSS_SIMILARITY -> remove_from_sample
-#   Other / NO_MATCH   -> retain original further_action
+#
+# NEW RULE (v0.0.2):
+#   NO_MATCH + insert + VARIANT -> remove_from_sample
+#
+#   Other / NO_MATCH -> retain original further_action
 #
 # Important:
 #   - Only eligible TRDD records are updated
@@ -475,16 +482,31 @@ def match_trdd_rss(trdd_decision_df, trdd_df):
 
 def update_trdd_decisions(decision_df, trdd_matched_df):
     """
-    Update further_action for TRDD records based on RSS support.
+    Update further_action for eligible TRDD records.
 
-    SUPPORTED          -> add_to_sample
-    NOT_ASSESSED       -> remove_from_sample
-    LOW_RSS_SIMILARITY -> remove_from_sample
+    Decision rules:
 
-    Other RSS values and unmatched records retain their
-    original further_action.
+        SUPPORTED
+            -> add_to_sample
 
-    Use _decision_row_id to update the exact original row.
+        NOT_ASSESSED
+            -> remove_from_sample
+
+        LOW_RSS_SIMILARITY
+            -> remove_from_sample
+
+        NO_MATCH + insert + VARIANT
+            -> remove_from_sample
+
+        Other RSS values / NO_MATCH combinations
+            -> retain original further_action
+
+    Important:
+        - Only eligible TRDD records are processed.
+        - same_as_flanking records were already excluded.
+        - Non-TRDD records remain unchanged.
+        - Original decision_df column structure is preserved.
+        - _decision_row_id identifies the exact original row.
     """
 
     updated_df = decision_df.copy()
@@ -495,28 +517,110 @@ def update_trdd_decisions(decision_df, trdd_matched_df):
             "further_action"
         )
 
-    rss_to_action = {
-        "SUPPORTED": "add_to_sample",
-        "NOT_ASSESSED": "remove_from_sample",
-        "LOW_RSS_SIMILARITY": "remove_from_sample",
+    if trdd_matched_df.empty:
+        print(
+            "[INFO] No eligible TRDD records to update."
+        )
+        return updated_df
+
+    required_trdd_columns = {
+        "_decision_row_id",
+        "rss_support",
+        "diff_tag",
+        "verdict",
     }
 
-    # Normalize RSS values before applying the mapping.
+    missing = (
+        required_trdd_columns
+        - set(trdd_matched_df.columns)
+    )
+
+    if missing:
+        raise ValueError(
+            "Matched TRDD table is missing required columns: "
+            + ", ".join(sorted(missing))
+        )
+
+    # --------------------------------------------------------------
+    # 1. Normalize RSS support values
+    # --------------------------------------------------------------
+
     rss_values = (
         trdd_matched_df["rss_support"]
+        .fillna("NO_MATCH")
+        .astype(str)
+        .str.strip()
+        .str.upper()
+    )
+
+    # --------------------------------------------------------------
+    # 2. Normalize diff_tag and verdict
+    # --------------------------------------------------------------
+
+    diff_values = (
+        trdd_matched_df["diff_tag"]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        .str.lower()
+    )
+
+    verdict_values = (
+        trdd_matched_df["verdict"]
         .fillna("")
         .astype(str)
         .str.strip()
         .str.upper()
     )
 
+    # --------------------------------------------------------------
+    # 3. Existing RSS-based decision rules
+    # --------------------------------------------------------------
+
+    rss_to_action = {
+        "SUPPORTED": "add_to_sample",
+        "NOT_ASSESSED": "remove_from_sample",
+        "LOW_RSS_SIMILARITY": "remove_from_sample",
+    }
+
     new_actions = rss_values.map(
         rss_to_action
     )
 
+    # --------------------------------------------------------------
+    # 4. NEW RULE (v0.0.2)
+    #
+    # NO_MATCH + insert + VARIANT
+    #     -> remove_from_sample
+    #
+    # This includes compound diff_tags:
+    #     replace>insert
+    #
+    # Other NO_MATCH records retain their original action.
+    # --------------------------------------------------------------
+
+    no_match_variant_insert_mask = (
+        rss_values.eq("NO_MATCH")
+        &
+        diff_values.str.contains(
+            "insert",
+            regex=False,
+            na=False,
+        )
+        &
+        verdict_values.eq("VARIANT")
+    )
+
+    new_actions.loc[
+        no_match_variant_insert_mask
+    ] = "remove_from_sample"
+
+    # --------------------------------------------------------------
+    # 5. Identify records requiring updates
+    # --------------------------------------------------------------
+
     update_mask = new_actions.notna()
 
-    # Retrieve original decision_df row indices.
     row_ids = trdd_matched_df.loc[
         update_mask,
         "_decision_row_id"
@@ -526,15 +630,28 @@ def update_trdd_decisions(decision_df, trdd_matched_df):
         update_mask
     ].to_numpy()
 
-    # Update only further_action.
+    # --------------------------------------------------------------
+    # 6. Update original decision table
+    # --------------------------------------------------------------
+
     updated_df.loc[
         row_ids,
         "further_action"
     ] = actions
 
+    # --------------------------------------------------------------
+    # 7. Report statistics
+    # --------------------------------------------------------------
+
     print(
-        f"[INFO] TRDD further_action records updated: "
-        f"{update_mask.sum()}"
+        "[INFO] TRDD records assigned actions "
+        f"from RSS validation: {update_mask.sum()}"
+    )
+
+    print(
+        "[INFO] TRDD NO_MATCH + insert + VARIANT "
+        "records assigned remove_from_sample: "
+        f"{no_match_variant_insert_mask.sum()}"
     )
 
     return updated_df
