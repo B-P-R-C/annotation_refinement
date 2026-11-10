@@ -6,14 +6,13 @@ from __future__ import annotations
 
 import argparse
 import csv
-import re
 import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any, Optional
 
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 
 SUMMARY_HEADER = [
     "sample",
@@ -50,7 +49,10 @@ SUMMARY_HEADER = [
     "fasta_path",
 ]
 
-BLAST_REQUIRED = {"row_id", *[col for col in SUMMARY_HEADER if col != "fasta_path"]}
+BLAST_REQUIRED = {
+    "row_id",
+    *[col for col in SUMMARY_HEADER if col != "fasta_path"],
+}
 
 NEEDLE_REQUIRED = {
     "row_id",
@@ -75,17 +77,19 @@ CASES_REQUIRED = {
     "fasta_path",
 }
 
-COORDINATE_RE = re.compile(r"(?::|^)(\d+)-(\d+)$")
-
 
 def percentage(value: str) -> float:
     try:
         number = float(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("must be a number") from error
+        raise argparse.ArgumentTypeError(
+            "must be a number"
+        ) from error
 
     if not 0.0 <= number <= 100.0:
-        raise argparse.ArgumentTypeError("must be between 0 and 100")
+        raise argparse.ArgumentTypeError(
+            "must be between 0 and 100"
+        )
 
     return number
 
@@ -95,7 +99,8 @@ def parse_args() -> argparse.Namespace:
         description=(
             "Keep every BLAST summary row, overlay matching minimal "
             "run_needle.py results by row_id, and transfer fasta_path "
-            "from barcode_similarity cases_summary.tsv."
+            "from barcode_similarity cases_summary.tsv. "
+            "Preserve original Needle subject coordinates."
         )
     )
 
@@ -104,27 +109,32 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="BLAST result TSV.",
     )
+
     parser.add_argument(
         "--needle",
         required=True,
         help="Needle join TSV.",
     )
+
     parser.add_argument(
         "--cases-summary",
         required=True,
         help="cases_summary.tsv produced by barcode_similarity.py.",
     )
+
     parser.add_argument(
         "--output",
         required=True,
         help="Final summary TSV.",
     )
+
     parser.add_argument(
         "--min-pident",
         type=percentage,
         default=85.0,
         help="Minimum percent identity for VARIANT (default: 85.0).",
     )
+
     parser.add_argument(
         "--min-cov",
         type=percentage,
@@ -158,8 +168,12 @@ def read_rows(
     required: set[str],
     label: str,
 ) -> list[dict[str, str]]:
+
     with path.open(newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+        reader = csv.DictReader(
+            handle,
+            delimiter="\t",
+        )
 
         fieldnames = set(reader.fieldnames or [])
         missing = required - fieldnames
@@ -172,7 +186,11 @@ def read_rows(
 
         rows = list(reader)
 
-    counts = Counter(row["row_id"] for row in rows)
+    counts = Counter(
+        row["row_id"]
+        for row in rows
+    )
+
     duplicates = sorted(
         key
         for key, count in counts.items()
@@ -192,14 +210,18 @@ def read_cases_summary(
     path: Path,
 ) -> dict[tuple[str, str, str, str], str]:
     """
-    Read barcode_similarity cases_summary.tsv and create a lookup for
-    fasta_path.
+    Read barcode_similarity cases_summary.tsv and create
+    a lookup for fasta_path.
 
     Lookup key:
         sample, ref, region, gene_event
     """
+
     with path.open(newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+        reader = csv.DictReader(
+            handle,
+            delimiter="\t",
+        )
 
         fieldnames = set(reader.fieldnames or [])
         missing = CASES_REQUIRED - fieldnames
@@ -210,7 +232,9 @@ def read_cases_summary(
                 + ", ".join(sorted(missing))
             )
 
-        lookup: dict[tuple[str, str, str, str], str] = {}
+        lookup: dict[
+            tuple[str, str, str, str], str
+        ] = {}
 
         for row in reader:
             key = (
@@ -220,26 +244,24 @@ def read_cases_summary(
                 row.get("gene_event", "").strip(),
             )
 
-            fasta_path = row.get("fasta_path", "").strip()
+            fasta_path = row.get(
+                "fasta_path", ""
+            ).strip()
 
             if key in lookup:
                 previous = lookup[key]
 
                 if previous != fasta_path:
                     raise ValueError(
-                        "Cases summary contains conflicting fasta_path "
-                        f"values for key {key}: "
+                        "Cases summary contains conflicting "
+                        "fasta_path values for key "
+                        f"{key}: "
                         f"{previous!r} versus {fasta_path!r}"
                     )
 
             lookup[key] = fasta_path
 
     return lookup
-
-
-def coordinate_origin(seqid: str) -> Optional[int]:
-    match = COORDINATE_RE.search(str(seqid or "").strip())
-    return int(match.group(1)) if match else None
 
 
 def call_verdict(
@@ -250,6 +272,7 @@ def call_verdict(
     min_pident: float,
     min_cov: float,
 ) -> str:
+
     if (
         pident is None
         or coverage is None
@@ -270,7 +293,11 @@ def call_verdict(
     if coverage < min_cov:
         return "MISSING"
 
-    return "VARIANT" if pident >= min_pident else "DIVERGENT"
+    return (
+        "VARIANT"
+        if pident >= min_pident
+        else "DIVERGENT"
+    )
 
 
 def overlay_needle(
@@ -279,77 +306,145 @@ def overlay_needle(
     min_pident: float,
     min_cov: float,
 ) -> dict[str, Any]:
+    """
+    Overlay Needle alignment results onto a BLAST summary row.
 
-    local_start = optional_int(needle.get("sstart"))
-    local_end = optional_int(needle.get("send"))
+    IMPORTANT:
+    target_start and target_end are taken directly from
+    Needle sstart and send.
+
+    No genomic coordinate conversion is performed.
+
+    Example:
+        Needle sseqid: 1018222-1027735
+        Needle sstart: 466
+        Needle send:   474
+
+    Output:
+        target_start: 466
+        target_end:   474
+    """
+
+    # Read original Needle subject coordinates.
+    local_start = optional_int(
+        needle.get("sstart")
+    )
+
+    local_end = optional_int(
+        needle.get("send")
+    )
 
     if local_start is None or local_end is None:
         raise ValueError(
-            f"{blast['row_id']}: Needle subject coordinates are missing"
+            f"{blast['row_id']}: "
+            "Needle subject coordinates are missing"
         )
 
-    target_sequence = needle.get("target_sequence", "").strip()
+    # Read Needle target sequence.
+    target_sequence = needle.get(
+        "target_sequence", ""
+    ).strip()
 
     if not target_sequence:
         raise ValueError(
-            f"{blast['row_id']}: Needle target_sequence is missing"
+            f"{blast['row_id']}: "
+            "Needle target_sequence is missing"
         )
 
     # Use global reference-to-target gene identity.
-    gene_pident = optional_float(needle.get("gene_pident"))
+    gene_pident = optional_float(
+        needle.get("gene_pident")
+    )
 
-    if gene_pident is None or not 0.0 <= gene_pident <= 100.0:
+    if (
+        gene_pident is None
+        or not 0.0 <= gene_pident <= 100.0
+    ):
         raise ValueError(
-            f"{blast['row_id']}: Needle gene_pident is missing "
-            "or invalid"
+            f"{blast['row_id']}: "
+            "Needle gene_pident is missing or invalid"
         )
 
+    # Preserve the original BLAST summary information.
     result: dict[str, Any] = dict(blast)
 
+    # Preserve the existing target identifier.
     target_id = (
         blast.get("target_id")
         or needle.get("sseqid", "")
     )
 
-    origin = coordinate_origin(target_id)
+    # --------------------------------------------------
+    # FIX: Preserve original Needle subject coordinates.
+    #
+    # Previous versions converted local coordinates
+    # into genomic coordinates using target_id.
+    #
+    # Version 0.0.4 uses Needle sstart/send directly.
+    # --------------------------------------------------
 
-    target_start = (
-        local_start
-        if origin is None
-        else origin + local_start - 1
+    target_start = local_start
+    target_end = local_end
+
+    # Determine strand from original Needle coordinates.
+    target_strand = (
+        "+"
+        if target_start <= target_end
+        else "-"
     )
 
-    target_end = (
-        local_end
-        if origin is None
-        else origin + local_end - 1
-    )
-
+    # Update BLAST row with Needle alignment results.
     result.update(
         {
             "target_id": target_id,
+
             "target_start": target_start,
             "target_end": target_end,
-            "target_strand": "+" if target_start <= target_end else "-",
+            "target_strand": target_strand,
 
-            # Updated: use gene_pident instead of Needle pident.
+            # Use gene_pident rather than Needle pident.
             "target_pident": f"{gene_pident:.3f}",
 
-            "target_length": needle.get("length", ""),
+            "target_length": needle.get(
+                "length", ""
+            ),
+
             "target_evalue": "",
-            "target_bitscore": needle.get("score", ""),
-            "target_coverage": needle.get("qcov", ""),
-            "target_btop": needle.get("btop", ""),
+
+            "target_bitscore": needle.get(
+                "score", ""
+            ),
+
+            "target_coverage": needle.get(
+                "qcov", ""
+            ),
+
+            "target_btop": needle.get(
+                "btop", ""
+            ),
+
             "target_sequence": target_sequence,
+
             "tool": "needle",
         }
     )
 
+    # Recalculate verdict using Needle alignment values.
     result["verdict"] = call_verdict(
         pident=gene_pident,
-        coverage=optional_float(result["target_coverage"]),
-        ref_length=optional_int(result["ref_length"]),
-        target_length=optional_int(result["target_length"]),
+
+        coverage=optional_float(
+            result["target_coverage"]
+        ),
+
+        ref_length=optional_int(
+            result["ref_length"]
+        ),
+
+        target_length=optional_int(
+            result["target_length"]
+        ),
+
         min_pident=min_pident,
         min_cov=min_cov,
     )
@@ -361,7 +456,11 @@ def write_output(
     path: Path,
     rows: list[dict[str, Any]],
 ) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(
@@ -400,11 +499,13 @@ def main() -> int:
         eprint(f"ERROR: {error}")
         return 2
 
+    # Collect BLAST row IDs.
     blast_ids = {
         row["row_id"]
         for row in blast_rows
     }
 
+    # Check that every Needle row has a matching BLAST row.
     unknown = sorted(
         row["row_id"]
         for row in needle_rows
@@ -413,11 +514,13 @@ def main() -> int:
 
     if unknown:
         eprint(
-            "ERROR: Needle row_id values absent from BLAST TSV: "
+            "ERROR: Needle row_id values absent "
+            "from BLAST TSV: "
             + ", ".join(unknown)
         )
         return 2
 
+    # Create Needle lookup by row_id.
     needle_by_id = {
         row["row_id"]: row
         for row in needle_rows
@@ -429,28 +532,46 @@ def main() -> int:
 
     try:
         for blast_row in blast_rows:
+
+            # Match fasta_path using cases_summary.tsv.
             cases_key = (
-                blast_row.get("sample", "").strip(),
-                blast_row.get("ref", "").strip(),
-                blast_row.get("region", "").strip(),
-                blast_row.get("gene_event", "").strip(),
+                blast_row.get(
+                    "sample", ""
+                ).strip(),
+
+                blast_row.get(
+                    "ref", ""
+                ).strip(),
+
+                blast_row.get(
+                    "region", ""
+                ).strip(),
+
+                blast_row.get(
+                    "gene_event", ""
+                ).strip(),
             )
 
-            fasta_path = cases_lookup.get(cases_key, "")
+            fasta_path = cases_lookup.get(
+                cases_key, ""
+            )
 
             if not fasta_path:
                 missing_fasta_paths += 1
 
             blast_row["fasta_path"] = fasta_path
 
+            # Find corresponding Needle alignment.
             needle_row = needle_by_id.get(
                 blast_row["row_id"]
             )
 
+            # Keep original BLAST row if no Needle match.
             if needle_row is None:
                 combined.append(blast_row)
                 continue
 
+            # Replace alignment information with Needle.
             combined.append(
                 overlay_needle(
                     blast_row,
@@ -464,11 +585,13 @@ def main() -> int:
         eprint(f"ERROR: {error}")
         return 2
 
+    # Write final combined summary.
     write_output(
         Path(args.output),
         combined,
     )
 
+    # Count final alignment tools.
     blast_count = sum(
         row.get("tool") == "blastn"
         for row in combined
@@ -496,7 +619,9 @@ def main() -> int:
         f"{missing_fasta_paths}."
     )
 
-    eprint(f"Final summary: {args.output}")
+    eprint(
+        f"Final summary: {args.output}"
+    )
 
     return 0
 

@@ -605,12 +605,6 @@ def determine_further_action(
         if verdict_upper == "IDENTICAL":
             return "remove_from_sample"
 
-        # NEW in version 0.0.18:
-        # MISSING inserted genes that would otherwise
-        # have no_action are removed from sample.
-        if verdict_upper == "MISSING":
-            return "remove_from_sample"
-
         # Short inserted VARIANT or DIVERGENT genes
         if verdict_upper in {"VARIANT", "DIVERGENT"}:
 

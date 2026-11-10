@@ -23,28 +23,48 @@ Inputs
 Workflow
 --------
 1. Filter alignment rows for TRDD genes.
-2. Check alignment verdict:
+2. Check region-based classification:
+       TRB/TRG + blank ref -> remove_from_sample
+       TRA/TRD             -> normal validation
+3. Check alignment verdict:
        IDENTICAL  -> RSS analysis
        VARIANT    -> RSS analysis
        DIVERGENT  -> RSS analysis
        MISSING    -> Skip
-3. Match TRDD genes to reference genes.
-4. Prioritize exact gene-name matching.
-5. Resolve sample gene coordinates.
-6. Extract the complete sample gene sequence.
-7. Compare forward and reverse-complement orientations.
-8. Determine biological gene strand.
-9. Extract 12-RSS and 23-RSS.
-10. Orient RSS sequences in the gene direction.
-11. Extract heptamer and nonamer motifs.
-12. Compare sample motifs against reference motifs.
-13. Calculate individual and mean motif identities.
-14. Assess RSS support.
+4. Match TRDD genes to reference genes.
+5. Prioritize exact gene-name matching.
+6. Resolve sample gene coordinates.
+7. Extract the complete sample gene sequence.
+8. Compare forward and reverse-complement orientations.
+9. Determine biological gene strand.
+10. Extract 12-RSS and 23-RSS.
+11. Orient RSS sequences in the gene direction.
+12. Extract heptamer and nonamer motifs.
+13. Compare sample motifs against reference motifs.
+14. Calculate individual and mean motif identities.
+15. Assess RSS support.
 
 No clustering.
 No spacer comparisons.
 No RSS-based reference candidate selection.
 One output row per TRDD alignment row.
+
+Region classification
+---------------------
+TRA:
+    Contains the TRD locus.
+    TRDD genes are allowed.
+
+TRD:
+    TRDD genes are allowed.
+
+TRB:
+    TRDD genes are not expected.
+    If ref is blank, classify as remove_from_sample.
+
+TRG:
+    TRDD genes are not expected.
+    If ref is blank, classify as remove_from_sample.
 
 Coordinate conventions
 ----------------------
@@ -67,9 +87,6 @@ IMPORTANT:
     This script assumes --sample_fa contains the full
     sample sequence whose coordinates correspond to
     the genomic coordinates in the alignment summary.
-
-    If --sample_fa is a cropped region, use a FASTA
-    coordinate offset or provide the full sequence.
 
 RSS layout
 ----------
@@ -133,6 +150,16 @@ RSS_ELIGIBLE_VERDICTS = {
     "DIVERGENT",
 }
 
+TRDD_ALLOWED_REGIONS = {
+    "TRA",
+    "TRD",
+}
+
+TRDD_UNEXPECTED_REGIONS = {
+    "TRB",
+    "TRG",
+}
+
 COORD_RE = re.compile(
     r"^(?P<chrom>.+):(?P<start>\d+)-(?P<end>\d+)$"
 )
@@ -148,6 +175,8 @@ ALIGNMENT_REQUIRED = {
     "gene",
     "verdict",
     "target_sequence",
+    "region",
+    "ref",
 }
 
 
@@ -221,7 +250,7 @@ def load_bed(path):
     BED annotations are retained for compatibility
     and diagnostic reporting.
 
-    The biological strand is determined from
+    Biological strand is determined from
     gene sequence comparisons.
     """
 
@@ -336,12 +365,76 @@ def normalize_gene(gene):
     return str(gene).strip().upper()
 
 
+def normalize_region(region):
+    """
+    Normalize region name.
+    """
+
+    return str(region).strip().upper()
+
+
 def is_trdd(gene):
     """
     Identify TRDD genes.
     """
 
     return "TRDD" in normalize_gene(gene)
+
+
+# ============================================================
+# Region-based TRDD classification
+# ============================================================
+
+def classify_trdd_region(row):
+    """
+    Classify TRDD fragments based on genomic region
+    and reference availability.
+
+    Rules
+    -----
+    1. TRA/TRD:
+       TRDD genes are expected.
+       Continue normal validation.
+
+    2. TRB/TRG:
+       TRDD genes are not expected.
+
+       If ref is blank:
+           remove_from_sample
+
+    3. Other regions:
+       Continue normal validation.
+
+    Returns
+    -------
+    str or None
+
+        "remove_from_sample"
+        None
+    """
+
+    gene = normalize_gene(
+        row.get("gene", "")
+    )
+
+    region = normalize_region(
+        row.get("region", "")
+    )
+
+    ref = str(
+        row.get("ref", "")
+    ).strip()
+
+    if not is_trdd(gene):
+        return None
+
+    if (
+        region in TRDD_UNEXPECTED_REGIONS
+        and not ref
+    ):
+        return "remove_from_sample"
+
+    return None
 
 
 # ============================================================
@@ -357,6 +450,9 @@ def should_analyze_rss(row):
         TRDD + DIVERGENT
 
     MISSING and unsupported verdicts are skipped.
+
+    TRDD fragments classified as remove_from_sample
+    are handled before this function is called.
     """
 
     gene = normalize_gene(
@@ -626,14 +722,6 @@ def blast_gene_coordinates(
         (chrom, start, end)
 
     Coordinates returned are 0-based, half-open.
-
-    NOTE:
-    Coordinate representation is inferred from whether
-    the values fit within the target region length.
-
-    This is appropriate for the supplied TRDD2 case,
-    but an explicit upstream coordinate-system column
-    would be safer for general pipelines.
     """
 
     target_id = str(
@@ -1308,6 +1396,9 @@ def initialize_result(row):
         "rss_mean_identity_pct": None,
         "rss_support": "NOT_ASSESSED",
 
+        # Region classification
+        "region_classification": "",
+
         # Status
         "status": "",
     }
@@ -1373,10 +1464,6 @@ def main():
             "one-based-inclusive",
         ],
         default="zero-based-inclusive",
-        help=(
-            "Coordinate convention for genomic "
-            "target_start/target_end values."
-        ),
     )
 
     parser.add_argument(
@@ -1509,7 +1596,56 @@ def main():
         result = initialize_result(row)
 
         # ----------------------------------------------------
-        # A. Check RSS eligibility
+        # A. Region-based classification
+        # ----------------------------------------------------
+
+        region_classification = classify_trdd_region(
+            row
+        )
+
+        if region_classification == "remove_from_sample":
+
+            result["case_class"] = "remove_from_sample"
+
+            result["gene_event"] = "remove_from_sample"
+
+            result["region_classification"] = (
+                "remove_from_sample"
+            )
+
+            result["rss_analysis_required"] = False
+
+            result["rss_support"] = "NOT_ASSESSED"
+
+            result["status"] = "REMOVE_FROM_SAMPLE"
+
+            print(
+                "  Region: "
+                f"{row.get('region', '')}"
+            )
+
+            print(
+                "  Reference: blank"
+            )
+
+            print(
+                "  TRDD is not expected in this region."
+            )
+
+            print(
+                "  Classification: remove_from_sample"
+            )
+
+            print(
+                "  RSS analysis skipped."
+            )
+
+            results.append(result)
+
+            continue
+
+        # ----------------------------------------------------
+        # B. Check RSS eligibility
         # ----------------------------------------------------
 
         rss_required = should_analyze_rss(row)
@@ -1550,7 +1686,7 @@ def main():
             continue
 
         # ----------------------------------------------------
-        # B. Match reference TRDD gene
+        # C. Match reference TRDD gene
         # ----------------------------------------------------
 
         target_sequence = normalize_sequence(
@@ -1635,7 +1771,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # C. Resolve gene coordinates
+        # D. Resolve gene coordinates
         # ----------------------------------------------------
 
         location, coordinate_source = (
@@ -1653,21 +1789,6 @@ def main():
                 "gene coordinates."
             )
 
-            print(
-                "  target_gene_coord: "
-                f"{repr(row.get('target_gene_coord', ''))}"
-            )
-
-            print(
-                "  target_start: "
-                f"{repr(row.get('target_start', ''))}"
-            )
-
-            print(
-                "  target_end: "
-                f"{repr(row.get('target_end', ''))}"
-            )
-
             result["status"] = (
                 "INVALID_TARGET_GENE_COORD"
             )
@@ -1678,7 +1799,7 @@ def main():
         original_chrom, start, end = location
 
         # ----------------------------------------------------
-        # D. Use single FASTA chromosome
+        # E. Use single FASTA chromosome
         # ----------------------------------------------------
 
         chrom = sample_chrom
@@ -1711,7 +1832,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # E. Extract and compare both gene orientations
+        # F. Extract and compare both gene orientations
         # ----------------------------------------------------
 
         strand_result = infer_strand_from_sequence(
@@ -1781,7 +1902,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # F. Determine biological strand
+        # G. Determine biological strand
         # ----------------------------------------------------
 
         strand = strand_result["strand"]
@@ -1822,7 +1943,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # G. Extract 12-RSS
+        # H. Extract 12-RSS
         # ----------------------------------------------------
 
         rss_12 = extract_rss(
@@ -1849,7 +1970,7 @@ def main():
             ] = rss_12["sequence"]
 
         # ----------------------------------------------------
-        # H. Extract 23-RSS
+        # I. Extract 23-RSS
         # ----------------------------------------------------
 
         rss_23 = extract_rss(
@@ -1892,7 +2013,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # I. Compare RSS motifs
+        # J. Compare RSS motifs
         # ----------------------------------------------------
 
         mean_identity = compare_rss_motifs(
@@ -1907,7 +2028,7 @@ def main():
         ] = mean_identity
 
         # ----------------------------------------------------
-        # J. Assess RSS support
+        # K. Assess RSS support
         # ----------------------------------------------------
 
         result["rss_support"] = (
@@ -1918,7 +2039,7 @@ def main():
         )
 
         # ----------------------------------------------------
-        # K. Set processing status
+        # L. Set processing status
         # ----------------------------------------------------
 
         if (
@@ -1937,7 +2058,7 @@ def main():
             )
 
         # ----------------------------------------------------
-        # L. Print motif comparisons
+        # M. Print motif comparisons
         # ----------------------------------------------------
 
         for motif_name in MOTIF_NAMES:
@@ -2020,6 +2141,13 @@ def main():
 
     print(
         output_df["rss_support"].value_counts()
+    )
+
+    print()
+    print("Region classification summary:")
+
+    print(
+        output_df["region_classification"].value_counts()
     )
 
     print("=" * 60)

@@ -986,47 +986,10 @@ def extract_opposite_hits_near_sanity(
         and anchor_iv in exp_ivs
     )
 
-    a0, a1 = anchor_iv
-
-    def dist(row):
-
-        iv = _row_s_interval(row)
-
-        if iv is None:
-            return float("inf")
-
-        s0, s1 = iv
-
-        return max(
-            abs(s0 - a0),
-            abs(s1 - a1)
-        )
-
-    near = [
-        r
-        for r in opposite_hits
-        if dist(r) <= tol_bp
-    ]
-
-    if not near:
-        return sanity_same, _best_row(opposite_hits)
-
-    near_sorted = sorted(
-        near,
-        key=lambda r: (
-            dist(r),
-            -_to_float(
-                r[BITS_I],
-                default=-1.0
-            ),
-            _to_float(
-                r[EVALUE_I],
-                default=float("inf")
-            ),
-        ),
-    )
-
-    return sanity_same, near_sorted[0]
+    # Always choose the highest-scoring opposite-side BLAST alignment.
+    # The sanity anchor is used only for the sanity_same flag, never
+    # to filter or rank candidate hits by genomic proximity.
+    return sanity_same, _best_row(opposite_hits)
 
 
 # ============================================================
@@ -1177,28 +1140,15 @@ def pick_best_branch_result(a, b):
     if len(candidates) == 1:
         return candidates[0]
 
-    def key(res):
-
-        row = res.best_hit
-
-        pid = _to_float(
-            row[PID_I],
-            default=float("-inf")
-        )
-
-        alen = _to_int(
-            row[LEN_I],
-            default=-1
-        )
-
-        ev = _to_float(
-            row[EVALUE_I],
-            default=float("inf")
-        )
-
-        return pid, alen, -ev
-
-    return max(candidates, key=key)
+    # Use the same BLAST ranking for competing replacement branches:
+    # highest bit score first, then lowest E-value.
+    return max(
+        candidates,
+        key=lambda res: (
+            _to_float(res.best_hit[BITS_I], default=-1.0),
+            -_to_float(res.best_hit[EVALUE_I], default=float("inf")),
+        ),
+    )
 
 
 def normalize_op_tag(op_tag):
