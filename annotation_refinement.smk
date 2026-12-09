@@ -89,8 +89,8 @@ def parse_sample_region_file(path):
         r".+?__"
         r".+?__"
         r".+?"
-        r"__extracted__"
-        r"(?P<region>TRA|TRB|TRG)"
+        r"__(?P<part>extracted|fragmented)__"
+        r"(?P<region>TRA|TRB|TRG|IGH|IGK|IGL)"
         r"\.(?P<ext>fasta|fa|fna|bed)$",
         path.name,
     )
@@ -100,7 +100,7 @@ def parse_sample_region_file(path):
             f"Unexpected sample filename: {path.name}\n"
             "Expected:\n"
             "<sample>__<left_gene>__<right_gene>__<contig>"
-            "__extracted__<TRA|TRB|TRG>.<fasta|fa|fna|bed>"
+            "__<extracted|fragemented>__<TRA|TRB|TRG|IGH|IGK|IGL>.<fasta|fa|fna|bed>"
         )
 
     return {
@@ -239,7 +239,7 @@ def load_reference_table(ref_name, run_config):
     for fasta in fasta_paths:
 
         match = re.match(
-            r"^(?P<ref>.+)_(?P<region>TRA|TRB|TRG)"
+            r"^(?P<ref>.+)_(?P<region>TRA|TRB|TRG|IGH|IGK|IGL)"
             r"\.(?:fasta|fa|fna)$",
             fasta.name,
         )
